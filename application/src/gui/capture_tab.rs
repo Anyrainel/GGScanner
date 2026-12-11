@@ -823,8 +823,12 @@ fn update_phase(tab: &mut CaptureTabState) {
         }
     }
 
-    // Transition: Initializing → Waiting (when capture starts)
-    if tab.phase == Phase::Initializing && tab.capture_state.try_lock().is_ok_and(|s| s.capturing) {
+    if tab.phase == Phase::Initializing
+        && tab
+            .capture_state
+            .try_lock()
+            .is_ok_and(|s| s.capturing && s.listener_ready)
+    {
         tab.phase = Phase::Waiting;
     }
 
@@ -838,6 +842,21 @@ fn update_phase(tab: &mut CaptureTabState) {
 #[cfg(test)]
 mod feedback_tests {
     use super::*;
+
+    #[test]
+    fn waits_for_the_listener_before_prompting_for_login() {
+        let mut tab = CaptureTabState::new(String::new());
+        tab.phase = Phase::Initializing;
+        tab.capture_state.lock().unwrap().capturing = true;
+
+        tab.tick();
+        assert_eq!(tab.phase, Phase::Initializing);
+
+        tab.capture_state.lock().unwrap().listener_ready = true;
+        tab.tick();
+        assert_eq!(tab.phase, Phase::Waiting);
+    }
+
     #[test]
     fn next_action_changes_only_after_relevant_capture_data_arrives() {
         use super::super::capture_status::feedback_tests::texts;
