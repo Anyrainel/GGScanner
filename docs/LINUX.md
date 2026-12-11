@@ -48,6 +48,9 @@ sudo setcap cap_net_raw=ep ./target/release/GGScanner
 
 Reapply `setcap` after replacing or rebuilding `GGScanner`. If Achievements
 is selected, open the in-game Achievements screen when prompted.
+Capture reads interfaces that expose Ethernet frames. If the game routes
+through a VPN that does not expose Ethernet frames, check the startup log
+for skipped interfaces and their reasons.
 
 Do not launch the GUI with `sudo`. System CJK fonts are discovered through
 fontdb only on Linux, including the collection face index. Missing fonts should

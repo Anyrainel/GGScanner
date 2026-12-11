@@ -41,14 +41,13 @@ pub enum CaptureError {
 impl Display for CaptureError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CaptureError::Filter(e) => write!(f, "Filter error: {}", e),
+            CaptureError::Filter(e) => write!(f, "Filter error: {e:#}"),
             CaptureError::Capture {
                 has_captured,
                 error,
             } => write!(
                 f,
-                "Capture error (has_captured = {}): {}",
-                has_captured, error
+                "Capture error (has_captured = {has_captured}): {error:#}"
             ),
             CaptureError::CaptureClosed => write!(f, "Capture closed"),
         }
@@ -146,6 +145,13 @@ impl PacketCapture {
                     failures.join("; ")
                 )),
             });
+        }
+        if !failures.is_empty() {
+            log_warn!(
+                "抓包已跳过无法使用的网卡：{}",
+                "Packet capture skipped unusable interfaces: {}",
+                failures.join("; ")
+            );
         }
 
         let (packet_tx, packet_rx) = mpsc::unbounded_channel();
