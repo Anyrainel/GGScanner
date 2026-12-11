@@ -38,7 +38,7 @@ jobs:
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt
 
       - name: Install Linux build and test dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev libxdo-dev libxcb1-dev libxrandr-dev libwayland-dev libxkbcommon-dev xvfb xauth fonts-noto-cjk
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev libxdo-dev libxcb1-dev libxrandr-dev libwayland-dev libxkbcommon-dev libpcap-dev xvfb xauth fonts-noto-cjk
 
       - name: Build GGScannerOCR (Release)
         run: cargo build --locked --release --bin GGScannerOCR
@@ -49,7 +49,7 @@ jobs:
           cargo check --locked --workspace --all-targets --all-features
           cargo test --locked -p yas_core --features ort --lib
           xvfb-run -a cargo test --locked -p yas_core --test linux_x11 -- --ignored
-          cargo test --locked -p genshin_scanner --lib
+          cargo test --locked -p genshin_scanner --features capture --lib
           cargo test --locked -p hsr_scanner --lib
           xvfb-run -a cargo test --locked -p hsr_scanner --test linux_device -- --ignored
           cargo test --locked -p good_tools_app --features test-as-invoker --lib

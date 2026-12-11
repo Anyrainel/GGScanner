@@ -590,7 +590,7 @@ fn unavailable_capture_tab_routes_to_scanner_without_erasing_saved_tab() {
     };
 
     navigation.active_game = Game::StarRail;
-    if cfg!(feature = "capture") {
+    if cfg!(all(feature = "capture", target_os = "windows")) {
         assert_eq!(navigation.active_tab(), ToolTab::Capture);
     } else {
         assert_eq!(navigation.active_tab(), ToolTab::Scanner);

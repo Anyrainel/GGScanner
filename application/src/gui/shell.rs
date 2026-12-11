@@ -247,7 +247,9 @@ pub fn sidebar(
                         (ToolTab::Manager, "管理器", "Manager", Icon::Manager),
                     ] {
                         if value == ToolTab::Capture
-                            && !cfg!(all(feature = "capture", target_os = "windows"))
+                            && (!cfg!(all(feature = "capture", any(target_os = "windows", target_os = "linux")))
+                                || (navigation.active_game == Game::StarRail
+                                    && !cfg!(target_os = "windows")))
                         {
                             continue;
                         }
