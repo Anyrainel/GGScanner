@@ -1,6 +1,6 @@
-#[cfg(all(feature = "capture", target_os = "windows"))]
+#[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
 mod capture_status;
-#[cfg(all(feature = "capture", target_os = "windows"))]
+#[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
 pub mod capture_tab;
 #[cfg(all(feature = "capture", target_os = "windows"))]
 mod continuous_capture;
@@ -263,7 +263,7 @@ struct GuiApp {
     /// Latest theme reported by the desktop (linux watcher thread).
     #[cfg(target_os = "linux")]
     desktop_theme: Option<egui::Theme>,
-    #[cfg(all(feature = "capture", target_os = "windows"))]
+    #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
     capture_tab: capture_tab::CaptureTabState,
 }
 
@@ -297,7 +297,7 @@ impl GuiApp {
         >,
     ) -> Self {
         theme::install(ctx, app_config.config.appearance);
-        #[cfg(all(feature = "capture", target_os = "windows"))]
+        #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
         let capture_tab_state =
             capture_tab::CaptureTabState::from_config(state.output_dir.clone(), &state.user_config);
         let star_rail =
@@ -316,7 +316,7 @@ impl GuiApp {
             theme_rx,
             #[cfg(target_os = "linux")]
             desktop_theme: None,
-            #[cfg(all(feature = "capture", target_os = "windows"))]
+            #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
             capture_tab: capture_tab_state,
         };
         if agent_mode {
@@ -389,9 +389,9 @@ impl GuiApp {
                 .server_handle
                 .as_ref()
                 .is_some_and(|handle| !handle.is_finished()),
-            #[cfg(all(feature = "capture", target_os = "windows"))]
+            #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
             is_capture_busy: self.capture_tab.is_busy(),
-            #[cfg(not(all(feature = "capture", target_os = "windows")))]
+            #[cfg(not(all(feature = "capture", any(target_os = "windows", target_os = "linux"))))]
             is_capture_busy: false,
             star_rail_scan_running: self.star_rail.scan_running(),
             star_rail_manager_running: self.star_rail.manager_running(),
@@ -406,7 +406,7 @@ impl GuiApp {
         if !self.save_settings {
             return;
         }
-        #[cfg(all(feature = "capture", target_os = "windows"))]
+        #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
         self.capture_tab.sync_to_config(&mut self.state.user_config);
         self.state.persist_config_now();
         if let Err(error) = self.app_config.persist_now() {
@@ -473,7 +473,7 @@ impl eframe::App for GuiApp {
         // Debounced auto-save: check if config changed and save after 300ms
         log_bridge::set_game_verbose(self.state.verbose, self.app_config.config.star_rail.verbose);
         if self.save_settings {
-            #[cfg(all(feature = "capture", target_os = "windows"))]
+            #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
             self.capture_tab.sync_to_config(&mut self.state.user_config);
             self.state.auto_save_tick();
             if let Err(error) = self.app_config.auto_save_tick() {
@@ -489,7 +489,7 @@ impl eframe::App for GuiApp {
         }
         #[cfg(all(feature = "capture", target_os = "windows"))]
         self.star_rail.capture.tick();
-        #[cfg(all(feature = "capture", target_os = "windows"))]
+        #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
         self.capture_tab.tick();
 
         self.data_refresh.poll();
@@ -498,7 +498,9 @@ impl eframe::App for GuiApp {
         // polling and debounced settings saves moving without painting a frame.
         #[cfg(all(feature = "capture", target_os = "windows"))]
         let capture_busy = self.capture_tab.is_busy() || self.star_rail.capture.is_busy();
-        #[cfg(not(all(feature = "capture", target_os = "windows")))]
+        #[cfg(all(feature = "capture", target_os = "linux"))]
+        let capture_busy = self.capture_tab.is_busy();
+        #[cfg(not(all(feature = "capture", any(target_os = "windows", target_os = "linux"))))]
         let capture_busy = false;
         if capture_busy
             || self.data_refresh.is_pending()
@@ -561,7 +563,7 @@ impl eframe::App for GuiApp {
                 .server_handle
                 .as_ref()
                 .is_some_and(TaskHandle::requires_restart);
-        #[cfg(all(feature = "capture", target_os = "windows"))]
+        #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
         let restart_required = restart_required || self.capture_tab.requires_restart();
         let restart_required = restart_required || self.star_rail.requires_restart();
 
@@ -809,7 +811,7 @@ impl eframe::App for GuiApp {
                                     restart_required,
                                 )
                             },
-                            #[cfg(all(feature = "capture", target_os = "windows"))]
+                            #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
                             (Game::Genshin, ToolTab::Capture, layout::Pane::Settings) => {
                                 ui.add_enabled_ui(
                                     !restart_required
@@ -829,7 +831,7 @@ impl eframe::App for GuiApp {
                                 )
                                 .inner
                             },
-                            #[cfg(all(feature = "capture", target_os = "windows"))]
+                            #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
                             (Game::Genshin, ToolTab::Capture, layout::Pane::Status) => {
                                 capture_tab::show_status(
                                     ui,

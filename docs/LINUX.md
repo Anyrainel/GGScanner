@@ -15,7 +15,7 @@ Do not run a Windows updater asset on Linux.
 | Genshin manager and HTTP scan API | Same controller and job/cache contracts | Core/API tests; no live lock/equip run |
 | Star Rail characters, light cones, relics OCR | Native device, shared OCR/scanner and HSR-Scanner v4 export | Experimental; simulated tests and X11 device fixture |
 | Star Rail attended relic manager | Same native device, geometry/focus checks and existing journal/plan rules | No live-game mutations tested |
-| Packet capture, either game | Windows only; Linux GUI hides capture even with `capture` enabled | Unsupported backend returns a platform error |
+| Packet capture | Genshin: libpcap 1.10+ and `CAP_NET_RAW`; Star Rail: Windows only | Genshin: packet decoding observed during a live login; idle reader shutdown tested in a private network namespace |
 | HDR / native wine-wayland game windows | Unsupported | Use SDR and Wine/Proton X11/XWayland |
 | Self-update | Skipped on Linux | Rebuild or replace the native binary manually |
 
@@ -32,14 +32,25 @@ retains its existing language, semantic-validation and minimum-size rules.
 sudo apt-get update
 sudo apt-get install -y build-essential pkg-config libssl-dev libxdo-dev \
   libxcb1-dev libxrandr-dev libwayland-dev libxkbcommon-dev fonts-noto-cjk \
-  xvfb xauth
+  libpcap-dev xvfb xauth
 rustup toolchain install 1.95.0 --profile minimal --component rustfmt
 git lfs pull
 cargo build --locked --release --bin GGScannerOCR
 ./target/release/GGScannerOCR
 ./target/release/GGScannerOCR --all
 ./target/release/GGScannerOCR star-rail --help
+
+# Packet capture build (Genshin only on Linux):
+cargo build --locked --release --features capture --bin GGScanner
+sudo setcap cap_net_raw=ep ./target/release/GGScanner
+./target/release/GGScanner  # start capture before logging into the game
 ```
+
+Reapply `setcap` after replacing or rebuilding `GGScanner`. If Achievements
+is selected, open the in-game Achievements screen when prompted.
+Capture reads interfaces that expose Ethernet frames. If the game routes
+through a VPN that does not expose Ethernet frames, check the startup log
+for skipped interfaces and their reasons.
 
 Do not launch the GUI with `sudo`. System CJK fonts are discovered through
 fontdb only on Linux, including the collection face index. Missing fonts should
