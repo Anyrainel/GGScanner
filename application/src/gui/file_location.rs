@@ -113,3 +113,62 @@ fn reveal_native(path: &Path) -> anyhow::Result<()> {
 fn reveal_native(_path: &Path) -> anyhow::Result<()> {
     anyhow::bail!("Opening the export folder is supported only on Windows and Linux")
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::{process::Command, sync::mpsc, time::Duration};
+
+    struct FileManager(mpsc::Sender<(Vec<String>, String)>);
+
+    #[zbus::interface(name = "org.freedesktop.FileManager1")]
+    impl FileManager {
+        fn show_items(&self, uris: Vec<String>, startup_id: String) {
+            self.0
+                .send((uris, startup_id))
+                .expect("test receiver is alive");
+        }
+    }
+
+    #[test]
+    fn reveals_export_over_file_manager_bus() -> anyhow::Result<()> {
+        // Re-run just this test on a private bus; leave the desktop session alone.
+        const CHILD: &str = "GGSCANNER_PRIVATE_FILE_MANAGER_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let output = Command::new("dbus-run-session")
+                .arg("--")
+                .arg(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "gui::file_location::tests::reveals_export_over_file_manager_bus",
+                ])
+                .env(CHILD, "1")
+                .output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let _service = zbus::blocking::connection::Builder::session()?
+            .name("org.freedesktop.FileManager1")?
+            .serve_at("/org/freedesktop/FileManager1", FileManager(tx))?
+            .build()?;
+
+        let path = std::env::temp_dir().join(format!("GGScanner #圣-{}.json", std::process::id()));
+        std::fs::File::create_new(&path)?;
+        let result = super::reveal_file(path.to_str().expect("UTF-8 test path"));
+        std::fs::remove_file(&path)?;
+        result?;
+
+        let (uris, startup_id) = rx.recv_timeout(Duration::from_secs(2))?;
+        let expected = url::Url::from_file_path(&path).expect("absolute test path");
+        assert_eq!(uris, [expected.as_str()]);
+        assert!(uris[0].contains("%20%23%E5%9C%A3"));
+        assert!(startup_id.is_empty());
+        Ok(())
+    }
+}

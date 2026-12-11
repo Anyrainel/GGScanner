@@ -38,7 +38,7 @@ jobs:
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt
 
       - name: Install Linux build and test dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev libxdo-dev libxcb1-dev libxrandr-dev libwayland-dev libxkbcommon-dev xvfb xauth fonts-noto-cjk
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev libxdo-dev libxcb1-dev libxrandr-dev libwayland-dev libxkbcommon-dev xvfb xauth fonts-noto-cjk dbus-daemon
 
       - name: Build GGScannerOCR (Release)
         run: cargo build --locked --release --bin GGScannerOCR
