@@ -15,7 +15,7 @@ Do not run a Windows updater asset on Linux.
 | Genshin manager and HTTP scan API | Same controller and job/cache contracts | Core/API tests; no live lock/equip run |
 | Star Rail characters, light cones, relics OCR | Native device, shared OCR/scanner and HSR-Scanner v4 export | Experimental; simulated tests and X11 device fixture |
 | Star Rail attended relic manager | Same native device, geometry/focus checks and existing journal/plan rules | No live-game mutations tested |
-| Packet capture | Genshin: libpcap backend (`pcap` crate), requires CAP_NET_RAW (`sudo setcap cap_net_raw=ep <binary>` or run as root); Star Rail: Windows only, Linux hides the capture tab for that game | Genshin: unit tests for filter/eligibility; no live-game capture run |
+| Packet capture | Genshin: libpcap 1.10+ and `CAP_NET_RAW`; Star Rail: Windows only | Genshin: packet decoding observed during a live login; idle reader shutdown tested in a private network namespace |
 | HDR / native wine-wayland game windows | Unsupported | Use SDR and Wine/Proton X11/XWayland |
 | Self-update | Skipped on Linux | Rebuild or replace the native binary manually |
 
@@ -45,6 +45,9 @@ cargo build --locked --release --features capture --bin GGScanner
 sudo setcap cap_net_raw=ep ./target/release/GGScanner
 ./target/release/GGScanner  # start capture before logging into the game
 ```
+
+Reapply `setcap` after replacing or rebuilding `GGScanner`. If Achievements
+is selected, open the in-game Achievements screen when prompted.
 
 Do not launch the GUI with `sudo`. System CJK fonts are discovered through
 fontdb only on Linux, including the collection face index. Missing fonts should

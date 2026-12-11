@@ -1,6 +1,6 @@
 /// UDP packet capture for Genshin Impact traffic.
 ///
-/// Ported from irminsul's `capture.rs`. Filters UDP on ports 22101–22102.
+/// Based on irminsul's capture backends. Filters UDP on ports 22101–22102.
 ///
 /// Windows uses pktmon; Linux uses libpcap. Other platforms compile the same
 /// public API but `PacketCapture::new` fails with a clear error so callers
@@ -25,6 +25,8 @@ use std::sync::{
 use std::thread::JoinHandle;
 #[cfg(target_os = "linux")]
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+#[cfg(target_os = "linux")]
+use yas::log_warn;
 
 pub const PORT_RANGE: (u16, u16) = (22101, 22102);
 
@@ -112,7 +114,7 @@ impl PacketCapture {
 pub struct PacketCapture {
     packet_rx: UnboundedReceiver<Result<Vec<u8>>>,
     stop: Arc<AtomicBool>,
-    workers: Vec<JoinHandle<()>>,
+    workers: Vec<(pcap::BreakLoop, JoinHandle<()>)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -125,7 +127,9 @@ impl PacketCapture {
         let mut captures = Vec::new();
         let mut failures = Vec::new();
 
-        for device in devices.into_iter().filter(|device| interface_eligible(&device.flags))
+        for device in devices
+            .into_iter()
+            .filter(|device| interface_eligible(&device.flags))
         {
             let name = device.name.clone();
             match open_capture(device) {
@@ -144,36 +148,26 @@ impl PacketCapture {
             });
         }
 
-        let stop = Arc::new(AtomicBool::new(false));
         let (packet_tx, packet_rx) = mpsc::unbounded_channel();
-        let mut workers = Vec::with_capacity(captures.len());
-        for (name, capture) in captures {
-            let worker_stop = stop.clone();
-            let worker_tx = packet_tx.clone();
-            match std::thread::Builder::new()
-                .name(format!("pcap-{name}"))
-                .spawn(move || packet_loop(capture, worker_tx, worker_stop, name.clone()))
-            {
-                Ok(worker) => workers.push(worker),
-                Err(error) => {
-                    stop.store(true, Ordering::Release);
-                    for worker in workers {
-                        let _ = worker.join();
-                    }
-                    return Err(CaptureError::Capture {
-                        has_captured: false,
-                        error: Error::from(error).context("could not start a libpcap reader thread"),
-                    });
-                }
-            }
-        }
-        drop(packet_tx);
-
-        Ok(Self {
+        let mut backend = Self {
             packet_rx,
-            stop,
-            workers,
-        })
+            stop: Arc::new(AtomicBool::new(false)),
+            workers: Vec::with_capacity(captures.len()),
+        };
+        for (name, mut capture) in captures {
+            let wake = capture.breakloop_handle();
+            let worker_stop = backend.stop.clone();
+            let worker_tx = packet_tx.clone();
+            let worker = std::thread::Builder::new()
+                .name(format!("pcap-{name}"))
+                .spawn(move || packet_loop(capture, worker_tx, worker_stop, name))
+                .map_err(|error| CaptureError::Capture {
+                    has_captured: false,
+                    error: Error::from(error).context("could not start a libpcap reader thread"),
+                })?;
+            backend.workers.push((wake, worker));
+        }
+        Ok(backend)
     }
 
     pub async fn next_packet(&mut self) -> Result<Vec<u8>> {
@@ -200,8 +194,13 @@ fn interface_eligible(flags: &pcap::DeviceFlags) -> bool {
 fn open_capture(device: pcap::Device) -> Result<pcap::Capture<pcap::Active>> {
     let name = device.name.clone();
     let mut capture = pcap::Capture::from_device(device)
-        .and_then(|capture| capture.immediate_mode(true).open())
-        .and_then(pcap::Capture::setnonblock)
+        .and_then(|capture| {
+            capture
+                .immediate_mode(true)
+                // Immediate mode uses fixed-size ring slots; leave room for login bursts.
+                .buffer_size(8 << 20)
+                .open()
+        })
         .map_err(|error| CaptureError::Capture {
             has_captured: false,
             error: Error::from(error).context(format!(
@@ -236,16 +235,28 @@ fn packet_loop(
                 if packet_tx.send(Ok(packet.data.to_vec())).is_err() {
                     break;
                 }
-            }
-            Err(pcap::Error::TimeoutExpired) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            },
+            Err(pcap::Error::TimeoutExpired) => continue,
+            Err(pcap::Error::NoMorePackets) if stop.load(Ordering::Acquire) => break,
             Err(error) => {
                 let _ = packet_tx.send(Err(CaptureError::Capture {
                     has_captured: false,
-                    error: Error::from(error)
-                        .context(format!("packet read failed on interface '{interface_name}'")),
+                    error: Error::from(error).context(format!(
+                        "packet read failed on interface '{interface_name}'"
+                    )),
                 }));
                 break;
-            }
+            },
+        }
+    }
+    if let Ok(stats) = capture.stats() {
+        if stats.dropped > 0 {
+            log_warn!(
+                "网卡 '{}' 丢弃了 {} 个抓包帧，本次登录数据可能不完整。",
+                "Interface '{}' dropped {} captured frames; this login's data may be incomplete.",
+                interface_name,
+                stats.dropped
+            );
         }
     }
 }
@@ -254,7 +265,11 @@ fn packet_loop(
 impl Drop for PacketCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        for worker in self.workers.drain(..) {
+        // A libpcap read timeout need not return control on an idle interface.
+        for (wake, _) in &self.workers {
+            wake.breakloop();
+        }
+        for (_, worker) in self.workers.drain(..) {
             let _ = worker.join();
         }
     }
@@ -329,5 +344,22 @@ mod tests {
             true,
             pcap::ConnectionStatus::Connected
         )));
+    }
+
+    #[test]
+    #[ignore = "run with CAP_NET_RAW in a private network namespace with an idle Ethernet device"]
+    fn idle_reader_exits_on_drop() {
+        use std::time::Duration;
+
+        let capture = PacketCapture::new().expect("open idle Ethernet capture");
+        std::thread::sleep(Duration::from_millis(100));
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(capture);
+            let _ = done.send(());
+        });
+        result
+            .recv_timeout(Duration::from_secs(2))
+            .expect("dropping the capture must join every reader thread");
     }
 }
