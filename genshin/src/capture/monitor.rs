@@ -276,8 +276,7 @@ impl CaptureMonitor {
             }
         }
 
-        // Keep native task ownership until pktmon's stream and worker have
-        // actually been dropped, on completion, cancellation, and failure.
+        // Keep native task ownership until the packet backend has shut down.
         self.stop_capture();
         if let Some(task) = self.capture_task.take() {
             self.handle_capture_task_result(task.await);
@@ -981,6 +980,7 @@ async fn capture_task(
             return Err(anyhow!("capture packet receiver closed: {e}"));
         }
     }
+    drop(capture);
     log_info!("抓包已停止", "Packet capture stopped");
     Ok(())
 }

@@ -246,11 +246,7 @@ pub fn sidebar(
                         (ToolTab::Scanner, "扫描器", "Scanner", Icon::Scan),
                         (ToolTab::Manager, "管理器", "Manager", Icon::Manager),
                     ] {
-                        if value == ToolTab::Capture
-                            && (!cfg!(all(feature = "capture", any(target_os = "windows", target_os = "linux")))
-                                || (navigation.active_game == Game::StarRail
-                                    && !cfg!(target_os = "windows")))
-                        {
+                        if value.available_for_build(navigation.active_game) != value {
                             continue;
                         }
                         let selected = tab == value;

@@ -45,17 +45,15 @@ pub enum ToolTab {
 
 impl ToolTab {
     pub fn default_for_build() -> Self {
-        if cfg!(all(feature = "capture", any(target_os = "windows", target_os = "linux"))) {
-            Self::Capture
-        } else {
-            Self::Scanner
-        }
+        Self::Capture.available_for_build(Game::Genshin)
     }
 
     pub fn available_for_build(self, game: Game) -> Self {
         if self == Self::Capture
-            && (!cfg!(all(feature = "capture", any(target_os = "windows", target_os = "linux")))
-                || (game == Game::StarRail && !cfg!(target_os = "windows")))
+            && (!cfg!(all(
+                feature = "capture",
+                any(target_os = "windows", target_os = "linux")
+            )) || (game == Game::StarRail && !cfg!(target_os = "windows")))
         {
             Self::Scanner
         } else {

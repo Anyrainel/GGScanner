@@ -1,10 +1,5 @@
-/// UDP packet capture for Genshin Impact traffic.
-///
-/// Based on irminsul's capture backends. Filters UDP on ports 22101–22102.
-///
-/// Windows uses pktmon; Linux uses libpcap. Other platforms compile the same
-/// public API but `PacketCapture::new` fails with a clear error so callers
-/// and the monitor logic stay portable.
+//! Genshin packet capture via pktmon on Windows and libpcap on Linux,
+//! based on irminsul's capture backends.
 use std::fmt::{Debug, Display};
 
 use anyhow::Error;
@@ -198,7 +193,6 @@ fn interface_eligible(flags: &pcap::DeviceFlags) -> bool {
 
 #[cfg(target_os = "linux")]
 fn open_capture(device: pcap::Device) -> Result<pcap::Capture<pcap::Active>> {
-    let name = device.name.clone();
     let mut capture = pcap::Capture::from_device(device)
         .and_then(|capture| {
             capture
@@ -209,9 +203,7 @@ fn open_capture(device: pcap::Device) -> Result<pcap::Capture<pcap::Active>> {
         })
         .map_err(|error| CaptureError::Capture {
             has_captured: false,
-            error: Error::from(error).context(format!(
-                "could not open libpcap interface '{name}' (Linux capture requires CAP_NET_RAW)"
-            )),
+            error: Error::from(error).context("could not open libpcap interface"),
         })?;
     capture
         .filter(&pcap_filter(), true)
@@ -220,7 +212,7 @@ fn open_capture(device: pcap::Device) -> Result<pcap::Capture<pcap::Active>> {
         return Err(CaptureError::Capture {
             has_captured: false,
             error: Error::msg(format!(
-                "Interface '{name}' uses unsupported link type {:?}; Ethernet frames are required by the packet decoder.",
+                "Unsupported link type {:?}; Ethernet frames are required by the packet decoder.",
                 capture.get_datalink()
             )),
         });
