@@ -1,15 +1,9 @@
-//! Reveal an exported file using the native Windows shell.
+//! Reveal an exported file in the desktop file manager.
 
-#[cfg(target_os = "windows")]
+use anyhow::{ensure, Context};
+use std::path::Path;
+
 pub fn reveal_file(path: &str) -> anyhow::Result<()> {
-    use anyhow::{bail, ensure, Context};
-    use std::{os::windows::ffi::OsStrExt, ptr};
-    use windows_sys::Win32::{
-        Foundation::RPC_E_CHANGED_MODE,
-        System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED},
-        UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName},
-    };
-
     let path = std::path::absolute(path).context("Could not resolve export file path")?;
     ensure!(
         path.metadata()
@@ -18,6 +12,20 @@ pub fn reveal_file(path: &str) -> anyhow::Result<()> {
         "Export path is not a file: {}",
         path.display()
     );
+    reveal_native(&path)
+        .with_context(|| format!("Could not reveal export file: {}", path.display()))
+}
+
+#[cfg(target_os = "windows")]
+fn reveal_native(path: &Path) -> anyhow::Result<()> {
+    use anyhow::bail;
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::{
+        Foundation::RPC_E_CHANGED_MODE,
+        System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED},
+        UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName},
+    };
+
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     ensure!(
         !wide.contains(&0),
@@ -70,11 +78,38 @@ pub fn reveal_file(path: &str) -> anyhow::Result<()> {
         if initialized >= 0 {
             CoUninitialize();
         }
-        result.with_context(|| format!("Could not reveal export file: {}", path.display()))
+        result
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn reveal_file(_path: &str) -> anyhow::Result<()> {
-    anyhow::bail!("Opening the export folder is supported only on Windows")
+#[cfg(target_os = "linux")]
+fn reveal_native(path: &Path) -> anyhow::Result<()> {
+    use zbus::blocking::connection::Builder;
+
+    const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
+    let uri = url::Url::from_file_path(path)
+        .map_err(|()| anyhow::anyhow!("Could not convert export path to a file URI"))?;
+    let connection = Builder::session()
+        .and_then(|builder| {
+            builder
+                .method_timeout(std::time::Duration::from_secs(2))
+                .build()
+        })
+        .context("Could not connect to the desktop session bus")?;
+    // shortcut: requires FileManager1; add a folder-only fallback for desktops without it.
+    connection
+        .call_method(
+            Some(FILE_MANAGER),
+            "/org/freedesktop/FileManager1",
+            Some(FILE_MANAGER),
+            "ShowItems",
+            &(vec![uri.as_str()], ""),
+        )
+        .context("The desktop file manager could not show the export")?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn reveal_native(_path: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("Opening the export folder is supported only on Windows and Linux")
 }
