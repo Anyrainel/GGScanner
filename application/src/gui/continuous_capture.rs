@@ -1,5 +1,5 @@
 //! Server-owned packet listener. Drop closes the command channel and joins
-//! the monitor, including native pktmon cleanup, before the manager exits.
+//! the monitor, including native packet listener cleanup, before the manager exits.
 use genshin_scanner::continuous::{ContinuousCapture, ExportTimer};
 use std::{
     path::PathBuf,
@@ -16,6 +16,7 @@ pub struct Session {
     thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(target_os = "windows")]
 pub(super) fn refresh_genshin_world(
     session: Option<&Session>,
     state: &Mutex<genshin_scanner::capture::monitor::CaptureState>,
@@ -108,6 +109,7 @@ impl Session {
         })
     }
 
+    #[cfg(target_os = "windows")]
     pub fn star_rail(dir: PathBuf) -> Self {
         Self::spawn(move |latest, stop| {
             use hsr_scanner::packet_capture::{

@@ -706,7 +706,7 @@ pub struct AppState {
     pub server_enabled: Arc<AtomicBool>,
     pub server_status: Arc<Mutex<TaskStatus>>,
     pub server_job: Arc<Mutex<genshin_scanner::manager::models::JobState>>,
-    #[cfg(all(feature = "capture", target_os = "windows"))]
+    #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
     pub server_capture_state: Arc<Mutex<genshin_scanner::capture::monitor::CaptureState>>,
     // --- Per-tab log buffers ---
     pub scanner_log_lines: Arc<LogStore>,
@@ -754,7 +754,7 @@ impl AppState {
             server_job: Arc::new(Mutex::new(
                 genshin_scanner::manager::models::JobState::idle(),
             )),
-            #[cfg(all(feature = "capture", target_os = "windows"))]
+            #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
             server_capture_state: Arc::new(Mutex::new(Default::default())),
             scanner_log_lines: Arc::new(LogStore::new(2000)),
             manager_log_lines: Arc::new(LogStore::new(2000)),

@@ -101,21 +101,25 @@ pub fn show_status(
     });
     ui.add_space(12.0);
     widgets::server_port(ui, l, &mut state.server_port, !running && !game_busy);
-    #[cfg(all(feature = "capture", target_os = "windows"))]
+    #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
     ui.add_enabled_ui(!running && !game_busy, |ui| {
         ui.checkbox(&mut state.user_config.continuous_capture, l.t("持续同步（抓包）", "Continuous Sync (Capture)"))
             .on_hover_text(l.t("启动服务器后持续接收游戏数据，每十分钟保存有变化的最新导出。请在登录游戏前启动。", "Receive game data while the server runs and save changed exports every ten minutes. Start before logging in."));
     });
     if running {
-        #[cfg(all(feature = "capture", target_os = "windows"))]
+        #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
         if state.user_config.continuous_capture {
-            if let Some(uid) = state
-                .server_capture_state
-                .try_lock()
-                .ok()
-                .and_then(|s| s.uid)
-            {
-                ui.label(format!("UID: {uid}"));
+            if let Ok(capture) = state.server_capture_state.try_lock() {
+                if capture.error.is_some() {
+                    ui.label(l.t("抓包失败，请查看日志", "Capture failed — see scanner log"));
+                } else if let Some(uid) = capture.uid {
+                    ui.label(format!("UID: {uid}"));
+                } else if capture.listener_ready {
+                    ui.label(l.t(
+                        "抓包已就绪，请登录游戏",
+                        "Capture ready — log into the game",
+                    ));
+                }
             }
         }
         let stopping = handle.as_ref().is_some_and(TaskHandle::is_stopping);
@@ -152,7 +156,11 @@ pub fn show_status(
     }
 }
 
-#[cfg(all(test, feature = "capture", target_os = "windows"))]
+#[cfg(all(
+    test,
+    feature = "capture",
+    any(target_os = "windows", target_os = "linux")
+))]
 mod feedback_tests {
     use super::*;
     use crate::gui::state::{Lang, LogSource, TaskKind};
@@ -230,8 +238,20 @@ mod feedback_tests {
             let initial = rendered_text(&ctx, &mut state, &mut handle);
             assert!(initial
                 .iter()
+                .any(|(text, _)| text == lang.t("持续同步（抓包）", "Continuous Sync (Capture)")));
+            assert!(initial
+                .iter()
                 .any(|(text, _)| text == lang.t("停止服务器", "Stop server")));
             assert!(!initial.iter().any(|(text, _)| text.starts_with("UID:")));
+
+            let ready = lang.t(
+                "抓包已就绪，请登录游戏",
+                "Capture ready — log into the game",
+            );
+            assert!(!initial.iter().any(|(text, _)| text == ready));
+            state.server_capture_state.lock().unwrap().listener_ready = true;
+            let listening = rendered_text(&ctx, &mut state, &mut handle);
+            assert!(listening.iter().any(|(text, _)| text == ready));
 
             for uid in [Some(800_000_001), None, Some(800_000_002)] {
                 state.server_capture_state.lock().unwrap().uid = uid;
@@ -262,6 +282,13 @@ mod feedback_tests {
                 }
             }
 
+            state.server_capture_state.lock().unwrap().error = Some("listener failed".into());
+            let failed = rendered_text(&ctx, &mut state, &mut handle);
+            assert!(failed.iter().any(|(text, _)| {
+                text == lang.t("抓包失败，请查看日志", "Capture failed — see scanner log")
+            }));
+            assert!(!failed.iter().any(|(text, _)| text.starts_with("UID:")));
+            state.server_capture_state.lock().unwrap().error = None;
             state.user_config.continuous_capture = false;
             let disabled = rendered_text(&ctx, &mut state, &mut handle);
             assert!(!disabled.iter().any(|(text, _)| text.starts_with("UID:")));

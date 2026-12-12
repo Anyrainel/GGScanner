@@ -52,6 +52,12 @@ Capture reads interfaces that expose Ethernet frames. If the game routes
 through a VPN that does not expose Ethernet frames, check the startup log
 for skipped interfaces and their reasons.
 
+For website continuous import, open Genshin **Manager** in `GGScanner`, enable
+**Continuous Sync (Capture)**, and click **Start server**. Wait for **Capture
+ready — log into the game**, then enter the game world (return to the title
+screen first if already logged in). The website uses the Manager's HTTP port,
+`8765` by default. See [Continuous capture API](CONTINUOUS_CAPTURE.md).
+
 Do not launch the GUI with `sudo`. System CJK fonts are discovered through
 fontdb only on Linux, including the collection face index. Missing fonts should
 be installed through the distribution, for example `fonts-noto-cjk` above.

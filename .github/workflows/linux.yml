@@ -54,6 +54,7 @@ jobs:
           xvfb-run -a cargo test --locked -p hsr_scanner --test linux_device -- --ignored
           cargo test --locked -p good_tools_app --features test-as-invoker --lib
           cargo test --locked -p good_tools_app --features test-as-invoker --test appearance --test gui_layout --test gui_feedback --test shared_games
+          cargo test --locked -p good_tools_app --features capture --lib manager_tab::feedback_tests
 
       - name: Package experimental Linux build
         run: |

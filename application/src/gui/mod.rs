@@ -2,7 +2,7 @@
 mod capture_status;
 #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
 pub mod capture_tab;
-#[cfg(all(feature = "capture", target_os = "windows"))]
+#[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
 mod continuous_capture;
 pub mod credits;
 pub mod data_refresh;
