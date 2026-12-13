@@ -239,8 +239,7 @@ fn move_pointer_absolute(
     let mut stale_readback = false;
     let mut attempts_used = 0u32;
 
-    // A touchscreen tap or physical mouse move can change the reported
-    // position between calls. Don't calibrate against the old origin.
+    // A touchscreen tap or physical mouse move can shift the origin between calls.
     if state.known.is_some() {
         state.known = read_pointer();
     }
@@ -254,7 +253,6 @@ fn move_pointer_absolute(
         let requested_x = ((x - state.known.unwrap_or((0, 0)).0) as f32 / factor).round() as i32;
         let requested_y = ((y - state.known.unwrap_or((0, 0)).1) as f32 / factor).round() as i32;
         let origin = match state.known {
-            // Keep the game's hover until the relative hop arrives.
             Some(known) => {
                 if requested_x != 0 || requested_y != 0 {
                     devices.pointer_move_rel(requested_x, requested_y)?;
@@ -321,15 +319,15 @@ fn wait_for_pointer_readback(
     moved: bool,
     mut read: impl FnMut() -> Option<(i32, i32)>,
 ) -> Option<(i32, i32)> {
-    for _ in 1..POINTER_READBACK_ATTEMPTS {
+    let mut pos = None;
+    for _ in 0..POINTER_READBACK_ATTEMPTS {
         utils::sleep(POINTER_SETTLE_MS);
-        let pos = read();
+        pos = read();
         if !moved || pos.is_some_and(|pos| pos != origin) {
-            return pos;
+            break;
         }
     }
-    utils::sleep(POINTER_SETTLE_MS);
-    read()
+    pos
 }
 
 /// Read the pointer position, or `None` when X11 is unavailable.
