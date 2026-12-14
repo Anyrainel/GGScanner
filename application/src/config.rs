@@ -45,15 +45,16 @@ pub enum ToolTab {
 
 impl ToolTab {
     pub fn default_for_build() -> Self {
-        if cfg!(feature = "capture") {
-            Self::Capture
-        } else {
-            Self::Scanner
-        }
+        Self::Capture.available_for_build(Game::Genshin)
     }
 
-    pub fn available_for_build(self) -> Self {
-        if self == Self::Capture && !cfg!(feature = "capture") {
+    pub fn available_for_build(self, game: Game) -> Self {
+        if self == Self::Capture
+            && (!cfg!(all(
+                feature = "capture",
+                any(target_os = "windows", target_os = "linux")
+            )) || (game == Game::StarRail && !cfg!(target_os = "windows")))
+        {
             Self::Scanner
         } else {
             self
@@ -86,10 +87,10 @@ impl Default for GameNavigation {
 }
 impl GameNavigation {
     pub fn active_tab(&self) -> ToolTab {
-        self.selected_tab.available_for_build()
+        self.selected_tab.available_for_build(self.active_game)
     }
     pub fn select_tab(&mut self, tab: ToolTab) {
-        self.selected_tab = tab.available_for_build();
+        self.selected_tab = tab.available_for_build(self.active_game);
     }
 }
 

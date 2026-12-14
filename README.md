@@ -73,7 +73,7 @@ GGScannerOCR.exe --characters --weapons  # 组合扫描
 
 ## Linux 支持（实验性）
 
-Linux 原生程序 `GGScannerOCR` 使用当前共用界面，提供原神 OCR 扫描与管理，以及实验性星穹铁道 OCR 扫描与遗器管理。游戏须通过 Wine/Proton 使用 X11/XWayland 窗口，并关闭 HDR。原生 Wayland 游戏窗口、抓包和自动更新暂不支持。
+Linux 原生程序 `GGScannerOCR` 使用共用界面，提供原神 OCR 扫描与管理，以及实验性星穹铁道 OCR 扫描与遗器管理。OCR 和管理需要通过 Wine/Proton 使用 X11/XWayland 窗口并关闭 HDR。原生 `GGScanner` 抓包版支持原神抓包，星穹铁道抓包仍仅支持 Windows。Linux 暂不支持自动更新。
 
 Ubuntu 构建依赖、XTEST/uinput 输入权限、字体、运行库安装和验证范围见 [Linux 指南](docs/LINUX.md)。无需安装 ydotool。
 

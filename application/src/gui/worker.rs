@@ -1063,9 +1063,9 @@ pub(super) fn spawn_genshin_server(state: &AppState, refresh_world: bool) -> Tas
     *job.lock().unwrap() = genshin_scanner::manager::models::JobState::idle();
     let user_config = state.user_config.clone();
     let port = state.server_port;
-    #[cfg(all(feature = "capture", target_os = "windows"))]
+    #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
     let continuous_dir = std::path::PathBuf::from(&state.output_dir);
-    #[cfg(all(feature = "capture", target_os = "windows"))]
+    #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
     let continuous_state = {
         let shared = state.server_capture_state.clone();
         *shared.lock().expect("capture state poisoned") = Default::default();
@@ -1145,7 +1145,7 @@ pub(super) fn spawn_genshin_server(state: &AppState, refresh_world: bool) -> Tas
                 );
             });
 
-            #[cfg(all(feature = "capture", target_os = "windows"))]
+            #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
             let continuous_session = user_config.continuous_capture.then(|| {
                 super::continuous_capture::Session::genshin(
                     continuous_dir,
@@ -1181,11 +1181,11 @@ pub(super) fn spawn_genshin_server(state: &AppState, refresh_world: bool) -> Tas
                     );
                 }
             }
-            #[cfg(all(feature = "capture", target_os = "windows"))]
+            #[cfg(all(feature = "capture", any(target_os = "windows", target_os = "linux")))]
             let continuous = continuous_session
                 .as_ref()
                 .map(|session| session.latest.clone());
-            #[cfg(not(all(feature = "capture", target_os = "windows")))]
+            #[cfg(not(all(feature = "capture", any(target_os = "windows", target_os = "linux"))))]
             let continuous = None;
             match genshin_scanner::cli::run_server_core_observed_continuous(
                 &user_config,

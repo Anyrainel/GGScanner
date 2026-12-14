@@ -84,7 +84,7 @@ GGScannerOCR.exe --characters --weapons  # Combine targets
 
 ## Linux support (experimental)
 
-The native `GGScannerOCR` uses the current shared UI for Genshin OCR scanning/management and experimental Star Rail OCR scanning/attended relic management. Games must use Wine/Proton X11/XWayland windows and SDR. Native Wayland game windows, packet capture and self-update are unsupported. No ydotool daemon is required.
+The native `GGScannerOCR` uses the shared UI for Genshin OCR scanning/management and experimental Star Rail OCR scanning/attended relic management. OCR and management require Wine/Proton X11/XWayland windows and SDR. The native `GGScanner` capture build supports Genshin packet capture; Star Rail packet capture remains Windows-only. Linux self-update is unsupported. No ydotool daemon is required.
 
 See [the Linux guide](docs/LINUX.md) for build dependencies, input permissions, runtime setup and validation limits. Build with `cargo build --locked --release --bin GGScannerOCR`. Linux builds are CI artifacts only; public Windows downloads are unchanged. Automated and isolated-display checks do not establish live-game compatibility.
 

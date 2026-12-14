@@ -159,8 +159,9 @@ pub struct CaptureMonitor {
 
 impl CaptureMonitor {
     /// Initialize the monitor: load data cache, set up sniffer.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub fn new(state: Arc<Mutex<CaptureState>>, dump_packets: bool) -> Result<Self> {
+        #[cfg(target_os = "windows")]
         yas::utils::ensure_admin()?;
 
         log_info!(
@@ -203,14 +204,12 @@ impl CaptureMonitor {
         })
     }
 
-    /// Non-Windows stub: the packet source (pktmon) is Windows-only, so
-    /// capture fails fast with a clear message instead of downloading the
-    /// data cache first.
-    #[cfg(not(target_os = "windows"))]
+    /// Unsupported-platform stub: no packet source is available.
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     pub fn new(state: Arc<Mutex<CaptureState>>, dump_packets: bool) -> Result<Self> {
         let _ = (&state, dump_packets);
         anyhow::bail!(
-            "Packet capture is Windows-only (pktmon); use OCR scanning on this platform."
+            "Packet capture is unsupported on this platform; use OCR scanning."
         );
     }
 
@@ -277,8 +276,7 @@ impl CaptureMonitor {
             }
         }
 
-        // Keep native task ownership until pktmon's stream and worker have
-        // actually been dropped, on completion, cancellation, and failure.
+        // Keep native task ownership until the packet backend has shut down.
         self.stop_capture();
         if let Some(task) = self.capture_task.take() {
             self.handle_capture_task_result(task.await);
@@ -982,23 +980,32 @@ async fn capture_task(
             return Err(anyhow!("capture packet receiver closed: {e}"));
         }
     }
+    drop(capture);
     log_info!("抓包已停止", "Packet capture stopped");
     Ok(())
 }
 
-/// Add user-facing operation context without flattening the nested pktmon error.
+/// Add user-facing operation context without flattening the nested backend error.
 ///
 /// `CaptureError` predates `std::error::Error` support, but its variants retain
 /// the original `anyhow::Error`. Destructuring it here keeps that source chain
 /// available to the GUI's alternate (`{:#}`) formatter.
 fn capture_error_with_context(error: CaptureError, operation: &'static str) -> anyhow::Error {
+    #[cfg(target_os = "linux")]
+    let backend = "libpcap";
+    #[cfg(target_os = "windows")]
+    let backend = "pktmon";
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let backend = "packet capture";
     let error = match error {
-        CaptureError::Filter(source) => source.context("pktmon packet-filter setup failed"),
+        CaptureError::Filter(source) => {
+            source.context(format!("{backend} packet-filter setup failed"))
+        },
         CaptureError::Capture {
             has_captured,
             error: source,
         } => source.context(format!(
-            "pktmon capture failed (has_captured = {has_captured})"
+            "{backend} capture failed (has_captured = {has_captured})"
         )),
         CaptureError::CaptureClosed => anyhow!("packet capture stream closed"),
     };
@@ -1358,7 +1365,7 @@ mod tests {
 
     #[test]
     fn capture_creation_error_preserves_nested_source_chain() {
-        let source = anyhow!("windows error 5").context("pktmon session start failed");
+        let source = anyhow!("permission denied").context("session start failed");
         let error = capture_error_with_context(
             CaptureError::Capture {
                 has_captured: false,
@@ -1367,11 +1374,14 @@ mod tests {
             "创建抓包失败 / Error creating packet capture",
         );
 
-        assert_eq!(
-            format!("{error:#}"),
-            "创建抓包失败 / Error creating packet capture: \
-             pktmon capture failed (has_captured = false): \
-             pktmon session start failed: windows error 5"
+        let message = format!("{error:#}");
+        assert!(message.starts_with("创建抓包失败 / Error creating packet capture: "));
+        #[cfg(target_os = "linux")]
+        assert!(message.contains("libpcap capture failed"));
+        #[cfg(target_os = "windows")]
+        assert!(message.contains("pktmon capture failed"));
+        assert!(
+            message.ends_with(" (has_captured = false): session start failed: permission denied")
         );
     }
 

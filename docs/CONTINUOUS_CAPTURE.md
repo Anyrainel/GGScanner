@@ -1,11 +1,16 @@
 # Continuous capture API
 
-Available on both manager servers, including the OCR edition (which returns the
-`continuous_capture_disabled` error). In the Windows capture edition, enable
-**Continuous Sync (Capture) / 持续同步（抓包）** before starting the manager server, then
-log into the game. The listener runs until the server stops; OCR and manage jobs
-do not replace this separate packet snapshot. Existing origin and preflight
-rules apply. Responses use `Cache-Control: no-store`.
+The website polls `GET http://127.0.0.1:8765/continuous` by default. If you
+change the Manager port, use the same port on the website. The route exists on
+both Manager servers, including the OCR edition (which returns
+`continuous_capture_disabled`).
+
+In the capture edition, open **Manager**, enable **Continuous Sync (Capture) /
+持续同步（抓包）**, and start the server before logging into the game. Genshin
+supports this on Windows and on [Linux with libpcap and `CAP_NET_RAW`](LINUX.md);
+Star Rail capture is Windows-only. The listener runs until the server stops;
+OCR and manage jobs do not replace this separate packet snapshot. Existing
+origin and preflight rules apply. Responses use `Cache-Control: no-store`.
 
 | HTTP | `error` | Meaning |
 | --- | --- | --- |
