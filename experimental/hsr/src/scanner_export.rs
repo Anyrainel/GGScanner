@@ -228,7 +228,7 @@ pub(crate) fn path_name(path: &str) -> HsrResult<&str> {
         _ => return Err(invalid(format!("unknown path {path}"))),
     })
 }
-fn mainstat_name(key: &str) -> HsrResult<&'static str> {
+pub(crate) fn mainstat_name(key: &str) -> HsrResult<&'static str> {
     Ok(match key {
         "HPDelta" | "HPAddedRatio" => "HP",
         "AttackDelta" | "AttackAddedRatio" => "ATK",

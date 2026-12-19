@@ -1580,9 +1580,15 @@ fn main_stat_display_matches(expected: f64, displayed: f64, value_kind: StatValu
     if !expected.is_finite() || !displayed.is_finite() || displayed < 0.0 {
         return false;
     }
+    // FIX: the GGArtifact website exports main-stat display values computed by
+    // the game client, which can differ slightly from the public progression
+    // snapshot (e.g. 214.502 vs 214.5024 AttackDelta, 34.561 vs 34.56 ratio).
+    // Accept a 0.01 absolute tolerance for visible-equivalence matching.
     const EPSILON: f64 = 1e-6;
+    const DISPLAY_EPSILON: f64 = 0.01;
     let close = |left: f64, right: f64| (left - right).abs() <= EPSILON;
-    if close(expected, displayed) {
+    let close_display = |left: f64, right: f64| (left - right).abs() <= DISPLAY_EPSILON;
+    if close(expected, displayed) || close_display(expected, displayed) {
         return true;
     }
     match value_kind {

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
-use genshin_scanner::scanner::common::ocr_factory::create_ocr_model;
+use genshin_scanner::scanner::common::ocr_factory::{create_ocr_model, create_ocr_model_digits};
 use image::RgbImage;
 use regex::Regex;
 use yas::ocr::ImageToText;
@@ -83,6 +83,10 @@ pub struct DefaultOcrModels {
     v4: BoxedOcrModel,
     v5: BoxedOcrModel,
     v6_tiny: BoxedOcrModel,
+    // FIX 2026-12-18: digit-only variants (same weights, non-digit dict entries
+    // blanked) for fields that must never emit Chinese glyphs.
+    v4_digits: BoxedOcrModel,
+    v6_digits: BoxedOcrModel,
 }
 
 impl DefaultOcrModels {
@@ -91,8 +95,20 @@ impl DefaultOcrModels {
             v4: load_model("ppocrv4")?,
             v5: load_model("ppocrv5")?,
             v6_tiny: load_model("ppocrv6tiny")?,
+            v4_digits: load_digits_model("ppocrv4", "digits")?,
+            v6_digits: load_digits_model("ppocrv6tiny", "digits")?,
         })
     }
+}
+
+fn load_digits_model(backend: &str, suffix: &str) -> HsrResult<BoxedOcrModel> {
+    create_ocr_model_digits(backend, suffix).map_err(|error| {
+        HsrError::new(
+            "HSR-OCR-MODEL",
+            hints::OCR_FAILED,
+            format!("PaddleOCR digits model {backend} initialization failed; cause={error}"),
+        )
+    })
 }
 
 fn load_model(backend: &str) -> HsrResult<BoxedOcrModel> {
@@ -115,8 +131,12 @@ impl OcrModels for DefaultOcrModels {
             // names 258 vs 257 (v4 read 广 as 廣); Character levels 79 vs 77.
             // Character names were 77/78 and trace levels were tied at 77/77;
             // both stay on v6 tiny so one model covers the close text fields.
+            // FIX 2026-12-18: gear level and inventory quantity go through the
+            // digit-only recognizers so "+15" can't decode as "套" and a count
+            // can't pick up stray Chinese glyphs.
+            OcrField::GearLevel => self.v6_digits.as_ref(),
+            OcrField::InventoryQuantity => self.v4_digits.as_ref(),
             OcrField::GearName
-            | OcrField::GearLevel
             | OcrField::GearMainName
             | OcrField::GearMainValue
             | OcrField::GearSubName(_)
@@ -126,7 +146,6 @@ impl OcrModels for DefaultOcrModels {
             | OcrField::CharacterName
             | OcrField::CharacterSkill(_) => self.v6_tiny.as_ref(),
             OcrField::MenuTitle
-            | OcrField::InventoryQuantity
             | OcrField::GearEquipped
             | OcrField::LightConeLevel
             | OcrField::LightConeSuperimposition
