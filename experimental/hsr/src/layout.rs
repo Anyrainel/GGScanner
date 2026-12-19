@@ -69,7 +69,7 @@ const BACKPACK_CELL_HEIGHT: f64 = 157.0 / 1080.0;
 const BACKPACK_COLUMNS: usize = 8;
 const BACKPACK_ROWS: usize = 4;
 pub const LIGHT_CONE_FIRST_ROW_Y: f64 = 216.5 / 1080.0;
-pub const GEAR_FIRST_ROW_Y: f64 = 288.5 / 1080.0;
+pub const GEAR_FIRST_ROW_Y: f64 = 269.5 / 1080.0;
 
 pub fn backpack_grid(first_row_y: f64) -> GridGeometry {
     GridGeometry {
@@ -87,6 +87,40 @@ pub fn backpack_grid(first_row_y: f64) -> GridGeometry {
             .collect(),
         cell_width: BACKPACK_CELL_WIDTH,
         cell_height: BACKPACK_CELL_HEIGHT,
+        confidence: 1.0,
+    }
+}
+
+// FIX 2026-12-17: the gear/relic tab now renders a 9-column grid with smaller
+// cards than the legacy 8-column geometry above. Measured from a live 1920x1080
+// frame: first card center (187, 269.5), column stride 125px, row stride 149px,
+// selection frame 122x145px. Clicking with the legacy constants missed the card
+// center by ~18-24px, so selected_card() never saw the white frame and the
+// scanner reported HSR-SCAN-FIRST-CELL. Keep the light-cone geometry untouched.
+const GEAR_FIRST_X: f64 = 187.0 / 1920.0;
+const GEAR_STRIDE_X: f64 = 125.0 / 1920.0;
+const GEAR_STRIDE_Y: f64 = 149.0 / 1080.0;
+const GEAR_CELL_WIDTH: f64 = 122.0 / 1920.0;
+const GEAR_CELL_HEIGHT: f64 = 145.0 / 1080.0;
+const GEAR_COLUMNS: usize = 9;
+const GEAR_ROWS: usize = 4;
+
+pub fn gear_backpack_grid() -> GridGeometry {
+    GridGeometry {
+        centers: (0..GEAR_ROWS)
+            .map(|row| {
+                (0..GEAR_COLUMNS)
+                    .map(|column| {
+                        Point::new(
+                            GEAR_FIRST_X + column as f64 * GEAR_STRIDE_X,
+                            GEAR_FIRST_ROW_Y + row as f64 * GEAR_STRIDE_Y,
+                        )
+                    })
+                    .collect()
+            })
+            .collect(),
+        cell_width: GEAR_CELL_WIDTH,
+        cell_height: GEAR_CELL_HEIGHT,
         confidence: 1.0,
     }
 }

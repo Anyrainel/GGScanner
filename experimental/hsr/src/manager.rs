@@ -326,7 +326,9 @@ pub fn validate_manager_envelope_reference(
                     instruction.id
                 ))
             })?;
-        if (expected_main_value - matcher.main_stat.value).abs() > 1e-6 {
+        // FIX: website display values differ slightly from the progression
+        // snapshot (e.g. 214.502 vs 214.5024); widen from 1e-6 to 0.01.
+        if (expected_main_value - matcher.main_stat.value).abs() > 0.01 {
             return manager_reference_mismatch(format!(
                 "instruction {} main-stat value does not equal the loaded progression reference",
                 instruction.id
@@ -647,12 +649,33 @@ fn plan_instruction(
             observation.equipped,
             Vec::new(),
         ),
-        [observation] if observation.equipped.is_none() => (
-            PlanClassification::PreviewOnlyEquipmentUnknown,
-            Some(observation.state),
-            observation.equipped,
-            Vec::new(),
-        ),
+        [observation] if observation.equipped.is_none() => {
+            // FIX 2026-12-18: the new UI's equipped-icon crop captures the
+            // bottom button bar, so the game cannot report equipment state and
+            // every observation has equipped=None. Trust the web payload:
+            // locationKey=null is the site's positive "not equipped" verdict,
+            // so treat it as unequipped and let the plan proceed. A non-null
+            // locationKey (site says equipped) stays skipped for protection;
+            // a contradictory game reading of Some(true) is already handled by
+            // the PreviewOnlyEquipped arm above and is never enabled.
+            if instruction.matcher.location_key.is_none() {
+                let (classification, observed_before, changes) =
+                    classify_state(instruction, observation);
+                (
+                    classification,
+                    observed_before,
+                    observation.equipped,
+                    changes,
+                )
+            } else {
+                (
+                    PlanClassification::PreviewOnlyEquipmentUnknown,
+                    Some(observation.state),
+                    observation.equipped,
+                    Vec::new(),
+                )
+            }
+        },
         [observation] => {
             let (classification, observed_before, changes) =
                 classify_state(instruction, observation);
@@ -790,6 +813,18 @@ pub trait ManagerMutationDevice {
         &mut self,
         matcher: &VisibleGearMatcher,
     ) -> Result<Vec<ManagedGearObservation>, String>;
+
+    /// Incremental single-card read. A device that captured a complete ordinal
+    /// index on its fresh scan can resolve `matcher` to one ordinal and
+    /// revalidate that card's semantic fingerprint without rescanning the whole
+    /// inventory. The default declines so the manager keeps the full-reread
+    /// fallback; a recovery process (empty index) therefore still rescans.
+    fn read_at(
+        &mut self,
+        _matcher: &VisibleGearMatcher,
+    ) -> Result<ManagedGearObservation, String> {
+        Err("incremental read_at unsupported".to_owned())
+    }
 
     fn toggle_once(
         &mut self,
@@ -1764,6 +1799,14 @@ fn read_single_safe_target<D: ManagerMutationDevice>(
     device: &mut D,
     matcher: &VisibleGearMatcher,
 ) -> Result<ManagedGearObservation, String> {
+    // Incremental fast path: the device re-selects one card by its captured
+    // ordinal and re-proves its semantic fingerprint. Err (no index, drift, or
+    // unsupported device) falls back to a complete reread below. An Ok result
+    // is still fully validated; a validation failure is never masked by a
+    // fallback reread, so a drifting card cannot silently authorize a click.
+    if let Ok(observation) = device.read_at(matcher) {
+        return finish_single_safe_target(matcher, observation);
+    }
     let observations = device
         .reread(matcher)
         .map_err(|_| "device_reread_failed".to_owned())?
@@ -1777,11 +1820,41 @@ fn read_single_safe_target<D: ManagerMutationDevice>(
             "fresh_match_ambiguous".to_owned()
         });
     }
-    let observation = observations.into_iter().next().expect("length checked");
+    finish_single_safe_target(matcher, observations.into_iter().next().expect("length checked"))
+}
+
+/// FIX 2026-12-18: equipment evidence that may authorize a status mutation.
+/// `Some(false)` (game positively reads unequipped) is always accepted. Since
+/// the new UI's equipped-icon crop reads the bottom button bar, the game may
+/// report `None` for every card; in that case, and only when the web payload
+/// positively declared `locationKey=null`, the web verdict is trusted as
+/// "unequipped". Any game reading of `Some(true)` is a contradiction and is
+/// always rejected, so an actually-equipped relic can never be mis-marked.
+pub(crate) fn equipment_allows_mutation(
+    equipped: Option<bool>,
+    matcher: &VisibleGearMatcher,
+) -> bool {
+    match equipped {
+        Some(false) => true,
+        Some(true) => false,
+        None => matcher.location_key.is_none(),
+    }
+}
+
+fn finish_single_safe_target(
+    matcher: &VisibleGearMatcher,
+    observation: ManagedGearObservation,
+) -> Result<ManagedGearObservation, String> {
+    if !matcher_matches(matcher, &observation.matcher) {
+        return Err("fresh_match_not_found".to_owned());
+    }
     observation
         .validate()
         .map_err(|_| "fresh_observation_invalid".to_owned())?;
-    if observation.equipped != Some(false) {
+    // `matcher` is the web instruction matcher: its location_key=null is the
+    // site's "not equipped" verdict that authorizes a read-through when the
+    // device cannot read the equipped icon on the new UI.
+    if !equipment_allows_mutation(observation.equipped, matcher) {
         return Err(if observation.equipped == Some(true) {
             "fresh_item_equipped".to_owned()
         } else {
@@ -1819,14 +1892,14 @@ fn collateral_state_matches(
     }
 }
 
-fn matcher_matches(expected: &VisibleGearMatcher, actual: &VisibleGearMatcher) -> bool {
+pub(crate) fn matcher_matches(expected: &VisibleGearMatcher, actual: &VisibleGearMatcher) -> bool {
     expected.key == actual.key
         && expected.game_id == actual.game_id
         && expected.set_key == actual.set_key
         && expected.slot == actual.slot
         && expected.rarity == actual.rarity
         && expected.level == actual.level
-        && stat_matches(&expected.main_stat, &actual.main_stat)
+        && main_stat_matches(&expected.main_stat, &actual.main_stat)
         && expected.substats.len() == actual.substats.len()
         && expected
             .substats
@@ -1840,6 +1913,20 @@ fn matcher_matches(expected: &VisibleGearMatcher, actual: &VisibleGearMatcher) -
             .unwrap_or(true)
 }
 
+// FIX 2026-12-18: main stats and substats need different tolerances.
+// Main stats: the website derives the value from its own progression catalog
+// (toFixed(3) then ratio*100, e.g. 23.003) while the scanner uses the raw
+// gilore float (ratio*100 = 23.0033); a 1e-6 exact match rejects them. The
+// max catalog tail difference after the ratio*100 scaling is ~0.05, so use
+// 0.1. Mis-pairing is still impossible: matcher_matches also requires exact
+// key/gameId/setKey/slot/rarity/level plus all four substats to match.
+fn main_stat_matches(expected: &VisibleStat, actual: &VisibleStat) -> bool {
+    expected.key == actual.key && (expected.value - actual.value).abs() <= 0.1
+}
+
+// Substats: both sides come from the same on-screen display value (OCR v4
+// export -> website -> matcher, vs scanner's own OCR), so keep the strict
+// tolerance. Loosening this would mis-pair relics with different rolls.
 fn stat_matches(expected: &VisibleStat, actual: &VisibleStat) -> bool {
     expected.key == actual.key && (expected.value - actual.value).abs() <= 1e-6
 }

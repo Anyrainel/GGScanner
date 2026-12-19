@@ -5,6 +5,7 @@ use std::{
 };
 
 use hsr_scanner::{
+    batch::BatchRequest,
     data_cache::load_data_cache,
     export_observations,
     manager::{
@@ -681,6 +682,8 @@ pub fn spawn_manager_server(
                                     _ => unreachable!("scan produces export or stopped"),
                                 })
                         },
+                        crate::hsr_server::Job::Batch(request) => run_batch_request(
+                            &settings, &request, job_cancel.clone(), status_worker.clone(), progress.clone()),
                     };
                     progress.lock().unwrap().interrupt_unfinished();
                     result.map_err(|error| {
@@ -878,6 +881,84 @@ fn run_manager_request(
         "total":report.total_actions, "skipped":blocked, "entries":entries,
         "instructions":plan.entries,
     }))
+}
+
+/// Ordinal-driven bulk marking. Deliberately bypasses the manager's matcher
+/// protocol, idempotency/journal and reference-equivalence gates — this is the
+/// "trust the scan sequence" path. Only the controller lease, OCR runtime and
+/// game references are shared with the manager path.
+fn run_batch_request(
+    settings: &StarRailSettings,
+    request: &BatchRequest,
+    cancel: yas::cancel::CancelToken,
+    status: Arc<Mutex<TaskStatus>>,
+    progress: Arc<Mutex<super::task_progress::TaskProgress>>,
+) -> Result<serde_json::Value, UiError> {
+    *status.lock().unwrap() = TaskStatus::Running(UiText::new(
+        format!("批量标记 · {} 项操作", request.actions.len()),
+        format!("Batch marking · {} operations", request.actions.len()),
+    ));
+    let references = load_references().map_err(|error| {
+        hsr_ui_error(
+            UiText::new("无法加载游戏数据", "Could not load game data"),
+            error,
+        )
+    })?;
+    ensure_ocr_runtime_with_status(Some(&status))?;
+    if user_aborted(&cancel) {
+        return Err(UiError::from_message(
+            UiText::new("操作已停止", "Operation stopped"),
+            "cancelled before game control",
+        ));
+    }
+    let _controller_lease = HsrControllerLease::try_acquire().map_err(|error| {
+        hsr_ui_error(
+            UiText::new("游戏正在被其他任务使用", "Another task is controlling the game"),
+            error,
+        )
+    })?;
+
+    let mut scanner =
+        HsrScanner::live_with_cancel(references, manager_scan_config(settings)?, cancel.clone())
+            .map_err(|error| {
+                hsr_ui_error(
+                    UiText::new("无法连接游戏", "Could not connect to the game"),
+                    error,
+                )
+            })?
+            .with_observer(manager_scan_observer(progress.clone()));
+
+    let result = scanner.batch_apply(request).map_err(|error| {
+        hsr_ui_error(
+            UiText::new("批量标记失败", "Batch marking failed"),
+            error,
+        )
+    })?;
+
+    let message = UiText::new(
+        format!(
+            "弃置 {} · 锁定 {} · 跳过 {} · 抽查 {} · 错误 {}",
+            result.verified_discard, result.verified_lock, result.skipped,
+            result.checked, result.errors
+        ),
+        format!(
+            "{} discarded · {} locked · {} skipped · {} checked · {} errors",
+            result.verified_discard, result.verified_lock, result.skipped,
+            result.checked, result.errors
+        ),
+    );
+    if result.stopped {
+        *status.lock().unwrap() = TaskStatus::Failed(UiError::from_message(
+            UiText::new(
+                "批量标记已停机：位置校验不符",
+                "Batch marking stopped: position check mismatch",
+            ),
+            message.text(super::state::Lang::En),
+        ));
+    } else {
+        *status.lock().unwrap() = TaskStatus::Completed(message);
+    }
+    Ok(serde_json::to_value(&result).unwrap_or_default())
 }
 #[cfg(test)]
 mod feedback_tests {

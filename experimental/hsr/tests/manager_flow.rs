@@ -228,6 +228,10 @@ struct SimulatedDevice {
     preclick_journal_path: Option<PathBuf>,
     durable_preclick_seen: bool,
     reread_failures: HashSet<u32>,
+    /// When true, `read_at` simulates a populated ordinal index (single-card
+    /// reads); otherwise it declines and the manager keeps the full-reread path.
+    incremental_index: bool,
+    read_at_calls: usize,
 }
 
 impl SimulatedDevice {
@@ -242,7 +246,14 @@ impl SimulatedDevice {
             preclick_journal_path: None,
             durable_preclick_seen: false,
             reread_failures: HashSet::new(),
+            incremental_index: false,
+            read_at_calls: 0,
         }
+    }
+
+    fn with_incremental_index(mut self) -> Self {
+        self.incremental_index = true;
+        self
     }
 }
 
@@ -261,6 +272,29 @@ impl ManagerMutationDevice for SimulatedDevice {
             .filter(|observation| observation.matcher.game_id == matcher.game_id)
             .cloned()
             .collect())
+    }
+
+    fn read_at(
+        &mut self,
+        matcher: &VisibleGearMatcher,
+    ) -> Result<ManagedGearObservation, String> {
+        if !self.incremental_index {
+            return Err("simulated device has no ordinal index".to_owned());
+        }
+        self.read_at_calls += 1;
+        let mut found = self
+            .matches
+            .iter()
+            .filter(|observation| observation.matcher.game_id == matcher.game_id)
+            .cloned();
+        let first = found.next().ok_or_else(|| "simulated ordinal miss".to_owned())?;
+        if found.next().is_some() {
+            return Err("simulated ordinal ambiguous".to_owned());
+        }
+        if first.equipped != Some(false) {
+            return Err("simulated indexed item not unequipped".to_owned());
+        }
+        Ok(first)
     }
 
     fn toggle_once(
@@ -629,6 +663,10 @@ fn planner_classifies_action_noop_unknown_equipped_not_found_and_ambiguity() {
         PlanClassification::PreviewOnlyBeforeMismatch
     );
 
+    // FIX 2026-12-18: with web locationKey=null (the golden fixture), an
+    // unreadable device equipped state is trusted as unequipped and becomes
+    // actionable. The web locationKey=Some counterpart is covered by
+    // web_equipped_location_key_keeps_unreadable_equipment_skipped.
     let equipment_unknown = build_manager_plan(
         &base,
         &[observed(matcher.clone(), Some(false), Some(false), None)],
@@ -636,7 +674,7 @@ fn planner_classifies_action_noop_unknown_equipped_not_found_and_ambiguity() {
     .unwrap();
     assert_eq!(
         equipment_unknown.entries[0].classification,
-        PlanClassification::PreviewOnlyEquipmentUnknown
+        PlanClassification::Actionable
     );
 
     let equipped = build_manager_plan(
@@ -963,6 +1001,166 @@ fn apply_toggles_once_postverifies_and_is_idempotent_on_repeat() {
     assert_eq!(second.verified_actions, 1);
     assert_eq!(second.device_toggles, 0);
     assert_eq!(device.toggles, vec![MutationScope::Lock]);
+}
+
+#[test]
+fn incremental_read_at_replaces_full_reread_when_index_is_available() {
+    let envelope = envelope();
+    let observation = observed(
+        envelope.instructions[0].matcher.clone(),
+        Some(false),
+        Some(false),
+        Some(false),
+    );
+    let plan = build_manager_plan(&envelope, std::slice::from_ref(&observation)).unwrap();
+    let authorization = ApplyAuthorization::new(&plan.digest, [MutationScope::Lock]);
+    let mut device = SimulatedDevice::new(vec![observation]).with_incremental_index();
+    let mut store = MemoryJournalStore::default();
+
+    let report = apply_manager_plan(&plan, &authorization, &mut device, &mut store).unwrap();
+
+    assert_eq!(report.verified_actions, 1);
+    assert_eq!(report.device_toggles, 1);
+    assert!(device.read_at_calls >= 2, "fresh/post reads must use read_at");
+    assert_eq!(
+        device.rereads, 0,
+        "an available ordinal index must avoid every full reread"
+    );
+}
+
+#[test]
+fn missing_ordinal_index_falls_back_to_full_reread() {
+    let envelope = envelope();
+    let observation = observed(
+        envelope.instructions[0].matcher.clone(),
+        Some(false),
+        Some(false),
+        Some(false),
+    );
+    let plan = build_manager_plan(&envelope, std::slice::from_ref(&observation)).unwrap();
+    let authorization = ApplyAuthorization::new(&plan.digest, [MutationScope::Lock]);
+    // No incremental index: read_at declines, manager falls back to reread.
+    let mut device = SimulatedDevice::new(vec![observation]);
+    let mut store = MemoryJournalStore::default();
+
+    let report = apply_manager_plan(&plan, &authorization, &mut device, &mut store).unwrap();
+
+    assert_eq!(report.verified_actions, 1);
+    assert_eq!(report.device_toggles, 1);
+    assert_eq!(device.read_at_calls, 0);
+    assert!(device.rereads >= 2, "fallback must perform full rereads");
+}
+
+#[test]
+fn web_null_location_key_lets_unreadable_equipment_write_back() {
+    // FIX 2026-12-18 new UI: the equipped-icon crop reads the bottom button
+    // bar, so the device reports equipped=None for every card. The web payload
+    // has locationKey=null (positive "not equipped" verdict), so the entry must
+    // become Actionable and the apply must complete.
+    let envelope = envelope();
+    let unreadable = observed(
+        envelope.instructions[0].matcher.clone(),
+        Some(false),
+        Some(false),
+        None, // device cannot read equipped state on the new UI
+    );
+    let plan = build_manager_plan(&envelope, std::slice::from_ref(&unreadable)).unwrap();
+    assert_eq!(
+        plan.entries[0].classification,
+        hsr_scanner::manager::PlanClassification::Actionable,
+        "web locationKey=null must authorize an unreadable-equipped relic"
+    );
+    let authorization = ApplyAuthorization::new(&plan.digest, [MutationScope::Lock]);
+    let mut device = SimulatedDevice::new(vec![unreadable]);
+    let mut store = MemoryJournalStore::default();
+
+    let report = apply_manager_plan(&plan, &authorization, &mut device, &mut store).unwrap();
+
+    assert_eq!(report.verified_actions, 1);
+    assert_eq!(report.device_toggles, 1);
+}
+
+#[test]
+fn web_equipped_location_key_keeps_unreadable_equipment_skipped() {
+    // Web says equipped (locationKey non-null). Even if the device cannot read
+    // equipped state, this must stay preview-only and never toggle.
+    let mut envelope = envelope();
+    envelope.instructions[0].matcher.location_key = Some("1001".to_owned());
+    refresh_envelope_idempotency(&mut envelope);
+    let unreadable = observed(
+        envelope.instructions[0].matcher.clone(),
+        Some(false),
+        Some(false),
+        None,
+    );
+    let plan = build_manager_plan(&envelope, std::slice::from_ref(&unreadable)).unwrap();
+    assert_ne!(
+        plan.entries[0].classification,
+        hsr_scanner::manager::PlanClassification::Actionable
+    );
+    let authorization = ApplyAuthorization::new(&plan.digest, [MutationScope::Lock]);
+    let mut device = SimulatedDevice::new(vec![unreadable]);
+    let mut store = MemoryJournalStore::default();
+
+    let report = apply_manager_plan(&plan, &authorization, &mut device, &mut store).unwrap();
+
+    assert_eq!(report.device_toggles, 0, "equipped-by-web must never toggle");
+    assert_eq!(report.verified_actions, 0);
+}
+
+#[test]
+fn contradictory_game_equipped_true_stays_protected_even_with_web_null() {
+    // Web says unequipped (locationKey=null) but the device positively reads
+    // equipped=true: a contradiction. It must stay preview-only and never mark
+    // an actually-equipped relic.
+    let envelope = envelope();
+    let equipped = observed(
+        envelope.instructions[0].matcher.clone(),
+        Some(false),
+        Some(false),
+        Some(true),
+    );
+    let plan = build_manager_plan(&envelope, std::slice::from_ref(&equipped)).unwrap();
+    assert_eq!(
+        plan.entries[0].classification,
+        hsr_scanner::manager::PlanClassification::PreviewOnlyEquipped
+    );
+    let authorization = ApplyAuthorization::new(&plan.digest, [MutationScope::Lock]);
+    let mut device = SimulatedDevice::new(vec![equipped]);
+    let mut store = MemoryJournalStore::default();
+
+    let report = apply_manager_plan(&plan, &authorization, &mut device, &mut store).unwrap();
+
+    assert_eq!(report.device_toggles, 0);
+    assert_eq!(report.verified_actions, 0);
+}
+
+#[test]
+fn indexed_drift_stops_for_review_without_toggling() {
+    let envelope = envelope();
+    let planning = observed(
+        envelope.instructions[0].matcher.clone(),
+        Some(false),
+        Some(false),
+        Some(false),
+    );
+    let plan = build_manager_plan(&envelope, std::slice::from_ref(&planning)).unwrap();
+    let authorization = ApplyAuthorization::new(&plan.digest, [MutationScope::Lock]);
+    // Indexed card reports equipped=true: read_at declines, and the only
+    // remaining observation is equipped -> manager must stop for review.
+    let drifted = observed(
+        envelope.instructions[0].matcher.clone(),
+        Some(true),
+        Some(false),
+        Some(true),
+    );
+    let mut device = SimulatedDevice::new(vec![drifted]).with_incremental_index();
+    let mut store = MemoryJournalStore::default();
+
+    let report = apply_manager_plan(&plan, &authorization, &mut device, &mut store).unwrap();
+
+    assert_eq!(report.needs_review_actions, 1);
+    assert_eq!(report.device_toggles, 0, "drift must never reach a status click");
 }
 
 #[test]
