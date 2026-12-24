@@ -276,3 +276,19 @@ Validation passed 219 Star Rail tests, 21 shared-game app integration tests,
 embedded generator's byte-for-byte `--check`, live verification of both key
 sources, Rust formatting and all 35 reviewed local source fingerprints. Embedded
 and current website reference IDs match exactly across all three inventory families.
+
+## Genshin 7.3 login identity schema — 2026-12-24
+
+Reviewed AstaPS
+[`d763a4a928fdac7c67cf18a4921845124cbeeaec`](https://github.com/MeChen618/AstaPS/blob/d763a4a928fdac7c67cf18a4921845124cbeeaec/src/main/proto/GetPlayerTokenRsp.proto)
+for Genshin 7.3 (`CmdId: 5855`), cross-checked against a live official-server
+login response: game UID remains at field 9, success return code moved from 14
+to 11 (field 14 is now `secret_key_seed`), key ID moved from 440 to 551, and
+the RSA-encrypted 8-byte `server_rand_key` moved from 477 to 253 (verified to
+decrypt to 8 bytes with `private_key_5.pem`; account UID moved from field 5 to
+field 6 and remains excluded).
+
+`vendor/auto-artifactarium/src/identity.rs` now validates both the reviewed 7.3
+and 7.2 token schemas with strict per-schema field/type/uniqueness checks and
+rejects ambiguous payloads that match multiple schemas. Private login dumps
+remain outside source control.

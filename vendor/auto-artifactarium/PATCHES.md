@@ -29,12 +29,14 @@ with `to_bytes()` so debug dumps retain framing boundaries. Incoming direction
 is preserved through KCP; only incoming dispatch responses whose RSA seed was
 decoded establish a token response.
 
-The identity reader recognizes the reviewed 7.2 login layout and verifies the
-RSA seed in field 477 specifically before accepting success retcode 14 and game
-UID field 9. Key ID field 440 must be supported. It rejects malformed, duplicate
-or missing identity fields. No account login identifier, authentication token,
-seed or key is exported as identity. The source and capture-validation evidence
-are recorded in `docs/GENSHIN_EXPORT.md` and `docs/CAPTURE_UPSTREAM_AUDIT.md`.
+The identity reader recognizes the reviewed 7.3 (retcode 11, key ID 551, RSA
+seed 253, game UID 9) and 7.2 (retcode 14, key ID 440, RSA seed 477, game UID 9)
+login layouts and verifies the reviewed RSA seed field specifically before
+accepting a game UID. Key ID must be supported. It rejects malformed, duplicate,
+missing, or multi-schema conflicting identity fields. No account login
+identifier, authentication token, seed or key is exported as identity. The
+source and capture-validation evidence are recorded in `docs/GENSHIN_EXPORT.md`
+and `docs/CAPTURE_UPSTREAM_AUDIT.md`.
 
 Both KCP directions share one active conversation. Incoming explicit
 establishment controls select it; delayed data and controls from retired

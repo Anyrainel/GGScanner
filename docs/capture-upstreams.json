@@ -56,9 +56,9 @@
     },
     {
       "repository": "MeChen618/AstaPS",
-      "reviewed_revision": "a49f51aa6f2787ffbc25cee46801b70dee860d23",
+      "reviewed_revision": "d763a4a928fdac7c67cf18a4921845124cbeeaec",
       "files": {
-        "src/main/proto/GetPlayerTokenRsp.proto": "c9812bd173a321f16fab8cb744f8c03864c67348"
+        "src/main/proto/GetPlayerTokenRsp.proto": "3e0279fe67088370645d9b6cf5ed0c25533c6793"
       }
     }
   ],
@@ -89,7 +89,7 @@
     "experimental/hsr/src/packet_capture/proto/Relic.rs": "6be2155157603a2fdbc90da171ed5a2e718e3d43f7cb0ff9e24fd4cae68a5d20",
     "experimental/hsr/src/packet_capture/proto/RelicAffix.rs": "51781661a10cd1e3267e5d3a2a5613f9e2feeffc799ae3fea70f19cac5984ebf",
     "experimental/hsr/src/network/identity.rs": "1a53495bc7910c4ce53a8154a1e726b5b872d3354ea49921d841d090d0f16564",
-    "vendor/auto-artifactarium/src/identity.rs": "b66da037bc88be6e5a68af2ea0a30feb33eb885548b5d62f18ae1ffcffe7e3dd",
+    "vendor/auto-artifactarium/src/identity.rs": "fee7b770328c7aade96770dda682cab763fcec37932dfb4f91e09aee55327dd9",
     "genshin/src/capture/mod.rs": "c6eb79a558e05ac4c02231ad9ef2aa5259b4670ac8b7f0c3b89dfe983c04e306",
     "genshin/src/capture/inventory_updates.rs": "6e9fb078ba77fc361482494e0c8f11818e06931307abc933070c857478ff76b4",
     "genshin/src/capture/monitor.rs": "a02da312277ceef63a087986127ead2f4ff2184c94d2965286417dcda84c4dad",
