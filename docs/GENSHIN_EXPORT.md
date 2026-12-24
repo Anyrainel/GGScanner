@@ -55,3 +55,17 @@ creating one when necessary; data without a UID routes to Default. The currently
 viewed profile does not select the destination. Manual imports can offer an
 explicit account-binding review. This fallback is an import rule, not permission
 for GGScanner packet capture to omit its UID.
+
+## When login UID verification fails
+
+No new capture export is available. For a manual import, use an OCR export
+and confirm the destination account. A previously saved file may belong to
+a different session.
+
+Run `python scripts/check_capture_apps.py` from GGScanner with Python 3.11+
+to compare the dependency commits in the public [Irminsul](https://github.com/konkers/irminsul/blob/main/Cargo.lock)
+and [Moongazer (望月)](https://github.com/Moongazer-Project/Moongazer/blob/main/Cargo.lock)
+lockfiles with `docs/capture-upstreams.json`. The read-only check exits with
+0 for matching revisions, 1 for differences requiring review, or 2 if either
+comparison could not be verified. It makes no changes to the reviewed
+revisions. Matching commits alone cannot establish login compatibility.

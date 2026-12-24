@@ -287,6 +287,34 @@ pub fn native_boundary_available_for_test() -> bool {
     true
 }
 
+fn run_capture_task<F>(
+    rt: &tokio::runtime::Runtime,
+    state: &Mutex<CaptureState>,
+    prepare: impl FnOnce() -> anyhow::Result<F>,
+) -> anyhow::Result<Option<GoodExport>>
+where
+    F: std::future::Future<Output = anyhow::Result<Option<GoodExport>>>,
+{
+    // Preparing a cold or expired catalog uses blocking HTTP. Stay on the
+    // background thread, outside the async runtime, until preparation finishes.
+    let task = match prepare() {
+        Ok(task) => task,
+        Err(error) => {
+            let details = format!("{error:#}");
+            yas::log_error!(
+                "抓包器无法初始化。完整错误详情：{}",
+                "Capture could not initialize. Full error details: {}",
+                yas::lang::localize(&details)
+            );
+            if let Ok(mut state) = state.lock() {
+                state.error = Some(details);
+            }
+            return Ok(None);
+        },
+    };
+    rt.block_on(task)
+}
+
 /// Spawn the capture monitor on a background thread with a tokio runtime.
 fn spawn_capture(
     capture_state: Arc<Mutex<CaptureState>>,
@@ -339,26 +367,12 @@ fn spawn_capture(
                 },
             };
 
-            rt.block_on(async {
-                let monitor = match genshin_scanner::capture::monitor::CaptureMonitor::new(
+            run_capture_task(&rt, &state, || {
+                let monitor = genshin_scanner::capture::monitor::CaptureMonitor::new(
                     state.clone(),
                     dump_packets,
-                ) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        yas::log_error!(
-                            "抓包器无法初始化。请检查下方完整错误。完整错误详情: {:#}",
-                            "Capture could not initialize. Check the complete error below. Full error details: {:#}",
-                            e,
-                        );
-                        if let Ok(mut s) = state.lock() {
-                            s.error = Some(format!("{:#}", e));
-                        }
-                        return Ok(None);
-                    },
-                };
-
-                monitor.run(cmd_rx, settings).await
+                )?;
+                Ok(monitor.run(cmd_rx, settings))
             })
         }));
 
@@ -661,6 +675,17 @@ pub fn show_status(
     }
 }
 
+// The worker currently reports plain-text errors. Match only the identity
+// diagnostic, leaving unrelated startup errors and timeouts alone.
+pub(super) fn unverified_uid_hint(error: &str) -> Option<UiText> {
+    error.starts_with("The Genshin login UID could not be verified.").then(|| {
+        UiText::new(
+            "无法验证原神登录 UID，本次抓包未导出。请检查 GGScanner 更新，或改用 OCR 扫描并在手动导入时核对账号。",
+            "GGScanner couldn't verify the Genshin login UID. No capture was exported. Check for updates or use OCR and confirm the account when importing manually.",
+        )
+    })
+}
+
 /// Drive phase transitions based on shared capture state.
 fn update_phase(tab: &mut CaptureTabState) {
     if let Some(error) = tab.native_failure() {
@@ -678,32 +703,32 @@ fn update_phase(tab: &mut CaptureTabState) {
         tab.phase,
         Phase::Initializing | Phase::Waiting | Phase::Exporting | Phase::Stopping
     ) {
-        let error = tab
-            .capture_state
-            .try_lock()
-            .ok()
-            .and_then(|s| s.error.clone());
-        if let Some(error) = error {
+        // Don't consume the result channel until we've checked for a more
+        // specific failure, even if another reader briefly holds the lock.
+        let state = match tab.capture_state.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::WouldBlock) => return,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        if let Some(error) = &state.error {
+            let hint = unverified_uid_hint(error).unwrap_or_else(|| {
+                if state.elapsed_secs >= 300 {
+                    let (zh, en) = state.timeout_hint();
+                    UiText::new(zh, en)
+                } else {
+                    UiText::new(
+                        "抓包器在启动或读取游戏数据时停止。",
+                        "Capture stopped while starting or reading game data.",
+                    )
+                }
+            });
+            let error = UiError::from_message(hint, error.clone());
+            drop(state);
             if let Some(handle) = &tab.handle {
                 handle.close();
             }
             tab.pending_export = None;
-            let hint = tab
-                .capture_state
-                .lock()
-                .map(|state| {
-                    if state.elapsed_secs >= 300 {
-                        let (zh, en) = state.timeout_hint();
-                        UiText::new(zh, en)
-                    } else {
-                        UiText::new(
-                            "抓包器在启动或读取游戏数据时停止。",
-                            "Capture stopped while starting or reading game data.",
-                        )
-                    }
-                })
-                .unwrap_or_else(|_| UiText::new("抓包失败", "Capture failed"));
-            tab.phase = Phase::Failed(UiError::from_message(hint, error));
+            tab.phase = Phase::Failed(error);
             return;
         }
     }
@@ -838,6 +863,85 @@ fn update_phase(tab: &mut CaptureTabState) {
 #[cfg(test)]
 mod feedback_tests {
     use super::*;
+
+    #[test]
+    fn cold_catalog_failure_preserves_the_cause_without_panicking_in_tokio() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let state = Mutex::new(CaptureState::default());
+        let path = std::env::temp_dir()
+            .join(format!("capture-startup-{}", std::process::id()))
+            .join("catalog.json");
+        assert!(!path.parent().unwrap().exists());
+        let result = run_capture_task(&rt, &state, || {
+            // Build the actual blocking client without contacting a server.
+            genshin_scanner::game_data::load_from_url(&path, "invalid-url", false)?;
+            Ok(async { panic!("failed initialization must not launch capture") })
+        });
+        assert!(result.unwrap().is_none());
+        let details = state.lock().unwrap().error.take().unwrap();
+        assert!(details.contains("Could not update shared Genshin scanner data"));
+        assert!(!path.exists());
+
+        let retry = run_capture_task(&rt, &state, || {
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            Ok(async {
+                assert!(tokio::runtime::Handle::try_current().is_ok());
+                Ok(Some(GoodExport::new(None, None, None)))
+            })
+        });
+        assert!(retry.unwrap().is_some());
+    }
+
+    #[test]
+    fn closed_channel_does_not_hide_a_busy_workers_uid_failure() {
+        let mut tab = CaptureTabState::new(String::new());
+        tab.phase = Phase::Waiting;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tab.pending_export = Some(PendingExport { rx });
+        drop(tx);
+        let shared = tab.capture_state.clone();
+        let mut state = shared.lock().unwrap();
+        state.error = Some("The Genshin login UID could not be verified.".into());
+        tab.tick();
+        assert_eq!(tab.phase, Phase::Waiting);
+        drop(state);
+        tab.tick();
+        let Phase::Failed(error) = &tab.phase else {
+            panic!("missing UID error");
+        };
+        assert!(error.hint_text(Lang::En).contains("UID"));
+    }
+
+    #[test]
+    fn uid_failure_blocks_pending_export_and_explains_manual_fallback() {
+        let details =
+            "The Genshin login UID could not be verified. Update GGScanner and log in again.";
+        for elapsed in [1, 300] {
+            let mut tab = CaptureTabState::new(String::new());
+            tab.phase = Phase::Waiting;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tab.pending_export = Some(PendingExport { rx });
+            {
+                let mut state = tab.capture_state.lock().unwrap();
+                state.elapsed_secs = elapsed;
+                state.error = Some(details.into());
+            }
+            tab.tick();
+            assert!(tx.is_closed());
+            assert!(!tab.is_busy());
+            let Phase::Failed(error) = &tab.phase else {
+                panic!("missing UID error");
+            };
+            for lang in [Lang::En, Lang::Zh] {
+                let hint = error.hint_text(lang);
+                assert!(hint.contains("UID") && hint.contains("OCR"));
+                assert_eq!(error.technical_details(lang), details);
+            }
+        }
+    }
+
     #[test]
     fn next_action_changes_only_after_relevant_capture_data_arrives() {
         use super::super::capture_status::feedback_tests::texts;
