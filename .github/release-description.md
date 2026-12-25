@@ -2,12 +2,11 @@
 
 支持《原神》和《崩坏：星穹铁道》的账号数据导出与装备管理。
 
-本次更新：
+### 原神 7.3 抓包修复
 
-- 新增原神与星铁持续同步，按 UID 匹配网站账号，并同步已移除的装备。
-- 单次与持续抓包均会校验 UID，避免不同账号的数据混在一起。
-- 提升圣遗物背包扫描稳定性，并覆盖五星套装的四星版本。
-- 改进圣遗物锁定管理，并提升高分辨率下的识别稳定性。
+- 修复登录时无法验证游戏 UID，导致单次导出和持续同步中断的问题。
+- 支持角色、武器和圣遗物分批到达，修复数量较少时一直等待的问题。
+- 修复更新游戏数据时可能导致抓包启动失败的问题。导出成就时，请在登录后打开游戏内的成就页面。
 
 | 下载版本 | 功能 |
 | --- | --- |
@@ -22,12 +21,11 @@
 
 Export your account data and manage your gear in Genshin Impact and Honkai: Star Rail.
 
-In this update:
+### Genshin Impact 7.3 capture fixes
 
-- Added continuous sync for Genshin Impact and Star Rail, matching website accounts by UID and keeping removed gear in sync.
-- One-time and continuous captures now verify the account UID to keep accounts separate.
-- Improved artifact inventory scanning, including four-star versions of five-star sets.
-- Improved artifact lock management and scan reliability at high resolutions.
+- Fixed a login UID verification failure that interrupted one-time exports and continuous sync.
+- Fixed capture getting stuck when characters, weapons, or artifacts arrived in small batches.
+- Fixed a startup failure during game data refresh. To include achievements, open Achievements in the game after logging in.
 
 | Download | Features |
 | --- | --- |
@@ -36,4 +34,4 @@ In this update:
 
 If an older version cannot auto-update, download a fresh copy from the [Genshin site](https://ggartifact.com/download-scanner) or [Star Rail site](https://hsr.ggartifact.com/download-scanner).
 
-Unofficial community tool. Use may carry account risks; proceed at your own discretion.
+Unofficial community tool. Use may carry account risks. Proceed at your own discretion.
