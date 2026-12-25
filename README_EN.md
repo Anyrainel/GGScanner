@@ -1,166 +1,79 @@
 <div align="center">
 
+<img src="assets/icon_256.png" width="84" alt="">
+
 # GGScanner
 
-**[中文](README.md) | English**
+English · [简体中文](README.md)
 
-Windows scanner, capture, and manager for Genshin Impact and Honkai: Star Rail, based on [yas](https://github.com/wormtql/yas)
+**Bring your inventory to the build planner without typing in every substat.**
 
-The same `GGScannerOCR.exe` and `GGScanner.exe` serve both games. Genshin data remains compatible [GOOD v3](https://frzyc.github.io/genshin-optimizer/#/doc); Star Rail scanner and capture write [HSR-Scanner v4](docs/HSR_EXPORT.md) (the Fribbels / Reliquary interchange, plus achievement and Trailblazer gender/path extensions).
-
-[![Build](https://github.com/Anyrainel/GGScanner/actions/workflows/rust.yml/badge.svg)](https://github.com/Anyrainel/GGScanner/actions)
+[Windows downloads](https://github.com/Anyrainel/GGScanner/releases/latest) · [Genshin Impact](https://ggartifact.com/download-scanner) · [Honkai: Star Rail](https://hsr.ggartifact.com/download-scanner)
 
 </div>
 
-## Features
+A public showcase only tells part of the story. GGScanner can also bring along the artifacts or Relics sitting in your bag, so you can try a new build without borrowing every piece from another Character.
 
-- **Game switcher**: equal-width Genshin and Star Rail choices at the top of the window; each game keeps its own settings and current page
-- **Genshin scanning and capture**: existing Character, Weapon, Artifact, and GOOD v3 export behavior remains compatible
-- **Genshin achievement capture**: GGScanner exports the account's completed achievement IDs by default
-- **Star Rail scanning**: Characters, Light Cones, Cavern Relics, and Planar Ornaments
-- **Star Rail export and manager**: scanner and capture both write [HSR-Scanner v4](docs/HSR_EXPORT.md); Relic manager instructions still use `goodscanner.hsr.manager-instructions`
-- **Star Rail achievement capture**: GGScanner captures completed achievements in process; no separate HSR application or packet-capture helper download is required
-- **Dual-engine OCR**: PPOCRv4 (general) + PPOCRv5 (level-specific), automatically picks the best result
-- **Substat validation**: Roll Solver verifies substat combinations against game mechanics
+## Pick one Windows download
 
-## Quick Start
+Both editions work with both games. Switch games at the top of the window. Each remembers its own settings.
 
-### Download
+| If you want to… | Choose |
+| --- | --- |
+| Read the screen, export your inventory and use Manager | **GGScannerOCR.exe** · OCR reads text from the game screen. This edition has no packet capture. |
+| Also use Capture or continuous sync | **GGScanner.exe** · Includes the same scanner and Manager, plus packet capture. |
 
-The releases page provides two executables. Both let you switch between Genshin and Star Rail at the top of the window:
+## Your first export
 
-- **`GGScanner.exe` (recommended)** — capture, OCR scanning, export, and manager flows for both games
-- `GGScannerOCR.exe` — OCR scanning, export, and manager flows, without packet capture code or dependencies
+1. Open the app on Windows with administrator privileges. Pick your game and **Scanner**. For Genshin, use the Simplified Chinese client at 16:9, enter custom Character names when prompted and clear inventory filters. Star Rail OCR recognizes Chinese and English labels.
+2. Choose what to scan and check the output folder. Leave the mouse alone during scanning. Right-click to stop. If you use HDR, enable **Game uses HDR** in the scanner.
+3. Check the totals and warnings. OCR can skip unreadable entries. Both games keep only the latest export by default, so copy the JSON elsewhere if you want a snapshot.
+4. Open the matching site and import the file in the account panel. Check the account and a few familiar pieces before confirming.
 
-The old `GOODCapture.exe` and `GOODScanner.exe` download names remain available
-for one month after the first release under the new names. After that transition,
-users who cannot auto-update can download a fresh copy from either companion
-website. See the [rename rollout](docs/RENAME_RELEASE.md).
+| Your game | What to look for | Where to use it |
+| --- | --- | --- |
+| Genshin Impact | Characters, weapons and artifacts in [GOOD v3](docs/GENSHIN_EXPORT.md). Achievements are a separate scan target. | [GGArtifact](https://ggartifact.com) |
+| Honkai: Star Rail | Characters, Light Cones, Cavern Relics and Planar Ornaments in [HSR-Scanner v4](docs/HSR_EXPORT.md). A capture can also include Quest progress. | [GGStarRail](https://hsr.ggartifact.com) |
 
-Download them from the [Releases](https://github.com/Anyrainel/GGScanner/releases) page. **There is no separate HSR executable to download.**
+**Just planning builds?** Stop after importing. Manager is optional and can change in-game equipment or item marks. Review the account, targets and proposed changes first. Keep your exports private.
 
-### Achievement export semantics
+**Linux** · [Experimental OCR builds](docs/LINUX.md) use Wine or Proton game windows on X11 or XWayland with SDR. Native Wayland game windows, packet capture and self-update are unsupported.
 
-Genshin continues to store achievements in a backwards-compatible GOOD v3 extension field:
+## Helping out
 
-```json
-{"achievements":[80001,80002,81001]}
-```
+[Found something odd?](https://github.com/Anyrainel/GGScanner/issues) Tell us what you tried, what you expected and what happened. Include your platform and version if you know them. Crop UIDs and names out of screenshots. Keep account files, cookies, keys and raw logs private.
 
-The field is a compact array of completed achievement IDs. When present, including as an empty array, importers should replace achievement state. When the user disables the Achievements export option, the field is omitted and importers should preserve existing achievement state. Standard GOOD v3 fields and the format version remain unchanged.
+**Working on a fix?** You can paste this into a coding agent. Please read the changes yourself before submitting.
 
-Star Rail scanner and capture both write [HSR-Scanner v4](docs/HSR_EXPORT.md). Its optional `achievements` field is a compact array of completed IDs. An omitted field means achievements were not observed; a present array, including `[]`, is authoritative replacement data. Relic manager instructions still use `goodscanner.hsr.manager-instructions`.
+> Read [AGENTS.md](AGENTS.md) first. Check current main, local changes, related issues and open PRs. Preserve work in progress. A PR can fix several problems. For each one, show who is affected, how you verified it and what changes for them. Keep unrelated cleanup separate.
+>
+> Add a small regression test or synthetic example. If you can’t reproduce the original report, explain the evidence and compare startup, the affected task and a nearby everyday task before and after on your system. Record your environment, results and anything you couldn’t check.
+>
+> Use offline fixtures or replays to check exports and existing settings. Name the edition and platform tested. Never start or control a live game. Summarize evidence, overlap and remaining risks in a PR draft for human review. Leave releases to the maintainer.
 
-### Usage
+<details>
+<summary>Command line, export details and local builds</summary>
 
-1. Run the executable you need **as administrator**; launching it without command-line arguments opens the GUI
-2. Select Genshin or Star Rail at the top, then open that game's Scanner, Manager, or Capture page
-3. For Genshin, enter custom Character names (Traveler, Wanderer, and so on) when first prompted; the existing settings remain in `data/good_config.json`
-4. Star Rail settings are kept separately in `data/good_app_config.json`. The shared binaries include a verified GIlore reference snapshot; the reference-folder field is only an advanced override
-5. Make sure the selected game is running. **Right-click to abort** during scanning
-6. Genshin still writes `GOODv3.json`; choose the Star Rail output folder on its page
+Launching without arguments opens the window. To see the options supported by your version, run
 
-The built-in Star Rail reference is the complete public GIlore `1.2.0` snapshot used to validate inventory and achievement IDs. An explicitly selected override must be a complete checksummed GIlore bundle; invalid overrides fail closed instead of falling back silently. No reference-data download is required for normal use.
+~~~powershell
+.\GGScannerOCR.exe --help
+.\GGScannerOCR.exe star-rail --help
+~~~
 
-### Scan Targets
+[Scanner settings and errors](docs/SCANNER_OPTION_PARITY.md) · [Genshin Manager](docs/MANAGER_API.md) · [Star Rail Manager](docs/HSR_MANAGER_API.md) · [Continuous sync](docs/CONTINUOUS_CAPTURE.md)
 
-These command-line flags remain Genshin-only and preserve their existing GOOD v3 behavior. By default, all categories are scanned; you can also pick specific ones:
+Install Git LFS and rustup. The [toolchain file](rust-toolchain.toml) selects the Rust version. Build from the repository root on Windows. Both outputs go to `target/release`.
 
-```shell
-GGScannerOCR.exe                    # Scan all
-GGScannerOCR.exe --characters       # Characters only
-GGScannerOCR.exe --weapons          # Weapons only
-GGScannerOCR.exe --artifacts        # Artifacts only
-GGScannerOCR.exe --characters --weapons  # Combine targets
-```
-
-## Requirements
-
-- **Administrator privileges** (required for input simulation)
-- Genshin scanning supports the **Simplified Chinese** client; Star Rail recognizes English and Chinese UI labels
-- **16:9 resolution** recommended (1920x1080, 2560x1440, etc.)
-- Do not move the mouse during scanning
-- Artifacts below 4-star are skipped by default (adjustable via `--artifact-min-rarity`)
-
-## Linux support (experimental)
-
-The native `GGScannerOCR` uses the current shared UI for Genshin OCR scanning/management and experimental Star Rail OCR scanning/attended relic management. Games must use Wine/Proton X11/XWayland windows and SDR. Native Wayland game windows, packet capture and self-update are unsupported. No ydotool daemon is required.
-
-See [the Linux guide](docs/LINUX.md) for build dependencies, input permissions, runtime setup and validation limits. Build with `cargo build --locked --release --bin GGScannerOCR`. Linux builds are CI artifacts only; public Windows downloads are unchanged. Automated and isolated-display checks do not establish live-game compatibility.
-
-## CLI Options
-
-### Global Options
-
-| Flag | Description |
-|------|-------------|
-| `-v, --verbose` | Show detailed scan info |
-| `--continue-on-failure` | Keep scanning when individual items fail |
-| `--log-progress` | Log each item as it is scanned |
-| `--output-dir <DIR>` | Output directory (default: `.`) |
-| `--ocr-backend <NAME>` | Override every category's secondary OCR backend (character name/level check, weapon equip fallback, artifact level) |
-| `--dump-images` | Save OCR region screenshots to `debug_images/` |
-
-### Scanner Config
-
-| Flag | Description |
-|------|-------------|
-| `--weapon-min-rarity <N>` | Minimum weapon rarity (default: 3) |
-| `--artifact-min-rarity <N>` | Minimum artifact rarity (default: 4) |
-| `--char-max-count <N>` | Max characters to scan (0 = unlimited) |
-| `--weapon-max-count <N>` | Max weapons to scan (0 = unlimited) |
-| `--artifact-max-count <N>` | Max artifacts to scan (0 = unlimited) |
-| `--weapon-skip-delay` | Skip weapon panel delay (faster but lock detection may be inaccurate) |
-| `--artifact-skip-delay` | Skip artifact panel delay (faster but lock/astral detection may be inaccurate) |
-| `--char-ocr <NAME>` | Character OCR backend (default: ppocrv4) |
-| `--weapon-ocr <NAME>` | Weapon OCR backend (default: ppocrv6tiny) |
-| `--artifact-substat-ocr <NAME>` | Artifact substat/general OCR backend (default: ppocrv6tiny) |
-
-### Config File
-
-Timing parameters and character names are configured via `data/good_config.json` (no CLI flags needed):
-
-```json
-{
-  "traveler_name": "",
-  "wanderer_name": "",
-  "manekin_name": "",
-  "manekina_name": "",
-  "char_tab_delay": 400,
-  "char_open_delay": 1200,
-  "weapon_grid_delay": 60,
-  "weapon_scroll_delay": 200,
-  "artifact_grid_delay": 60,
-  "artifact_scroll_delay": 200
-}
-```
-
-## Building from Source
-
-```shell
-# rust-toolchain.toml pins Rust 1.95.0 for this repository
-rustup toolchain install 1.95.0 --profile minimal --component rustfmt
-
-# Make sure Git LFS is installed
+~~~sh
 git lfs pull
-
-# Build the normal shared scanner
 cargo build --locked --release -p good_tools_app --bin GGScannerOCR
-
-# Build the shared capture edition
 cargo build --locked --release -p good_tools_app --features capture --bin GGScanner
+~~~
 
-# Build output paths:
-# target/release/GGScannerOCR.exe
-# target/release/GGScanner.exe
-```
+Fixtures and replays only verify the cases they cover. They do not establish compatibility with a live game client.
 
-Local release builds disable LTO and enable incremental compilation for faster
-rebuilds. GitHub Actions enables full LTO and disables incremental compilation
-for both Windows and Linux artifacts. The build commands and output paths are
-the same in both environments.
-
-Fixtures and replay tests prove parser, export, and simulated-interaction behavior only. They do not prove live scanning, capture, or manager behavior against the current Star Rail client.
+</details>
 
 ## Acknowledgments
 
@@ -168,6 +81,6 @@ Fixtures and replay tests prove parser, export, and simulated-interaction behavi
 - [1803233552/yas](https://github.com/1803233552/yas) — Fork that this project is based on
 - [Andrewthe13th/Inventory_Kamera](https://github.com/Andrewthe13th/Inventory_Kamera) — Reference implementation for GOOD format scanning
 
-## Feedback
+---
 
-- [GitHub Issues](https://github.com/Anyrainel/GGScanner/issues)
+Made by fans. Unaffiliated with HoYoverse.
