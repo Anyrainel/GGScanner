@@ -331,11 +331,21 @@ fn scroll_advance_from_thumb(
         return None;
     }
     if let Some(unit) = pixels_per_row {
+        // One quantized pixel on `before` or `after` shifts `delta` by ±1 px,
+        // and the first calibrated turn can itself differ by ±1 px across a
+        // full page. On a large inventory (`unit` ≈ 2 px/row), a 5-row turn
+        // alternates between e.g. 11 px and 12 px, so a sub-pixel tolerance
+        // rejects valid full-page turns.
+        let expected_full = requested as f64 * unit;
+        let full_lower_slack = (unit * 0.48).min(2.0);
+        let full_upper_slack = (unit * 0.45).max(1.5).min(2.0);
+        if delta >= expected_full - full_lower_slack && delta <= expected_full + full_upper_slack {
+            return Some(requested);
+        }
+
         let rows = (delta / unit).round() as usize;
-        if rows > 0
-            && rows <= requested
-            && (rows as f64 * unit - delta).abs() <= (unit * 0.35).min(2.0)
-        {
+        let tolerance = (unit * 0.45).min(2.0);
+        if rows > 0 && rows <= requested && (rows as f64 * unit - delta).abs() <= tolerance {
             return Some(rows);
         }
         return None;
@@ -873,7 +883,8 @@ pub struct BackpackScanner<'a> {
     ctrl: &'a mut GenshinGameController,
     /// Number of pages scrolled so far (for correction tracking).
     pages_scrolled: u32,
-    scrollbar_pixels_per_row: Option<f64>,
+    scrollbar_calibrated_pixels: f64,
+    scrollbar_calibrated_rows: usize,
 }
 
 impl<'a> BackpackScanner<'a> {
@@ -881,8 +892,14 @@ impl<'a> BackpackScanner<'a> {
         Self {
             ctrl,
             pages_scrolled: 0,
-            scrollbar_pixels_per_row: None,
+            scrollbar_calibrated_pixels: 0.0,
+            scrollbar_calibrated_rows: 0,
         }
+    }
+
+    fn scrollbar_pixels_per_row(&self) -> Option<f64> {
+        (self.scrollbar_calibrated_rows > 0)
+            .then(|| self.scrollbar_calibrated_pixels / self.scrollbar_calibrated_rows as f64)
     }
 
     /// Access the controller's scaler (useful for cloning before scan_grid).
@@ -1057,7 +1074,7 @@ impl<'a> BackpackScanner<'a> {
                         // With a known scrollbar scale, a conflicting visual
                         // match can be a coincidentally repeated set of icons.
                         if let (Some(rows), Some((a, b)), Some(unit)) =
-                            (row_advance, thumbs, self.scrollbar_pixels_per_row)
+                            (row_advance, thumbs, self.scrollbar_pixels_per_row())
                         {
                             let measured =
                                 scroll_advance_from_thumb(a, b, requested_rows, Some(unit));
@@ -1074,7 +1091,13 @@ impl<'a> BackpackScanner<'a> {
                 }
             }
         }
-        let outcome = resolve_scroll_advance(row_advance, before, after, requested_rows, self.scrollbar_pixels_per_row)
+        let outcome = resolve_scroll_advance(
+            row_advance,
+            before,
+            after,
+            requested_rows,
+            self.scrollbar_pixels_per_row(),
+        )
             .ok_or_else(|| anyhow!(
                 "无法从已扫描圣遗物或滚动条确认翻页距离 / Could not confirm the scroll distance from scanned artifacts or the scrollbar"
             ))?;
@@ -1083,9 +1106,10 @@ impl<'a> BackpackScanner<'a> {
         {
             if rows == GRID_ROWS {
                 if let Some((before, after)) = thumbs {
-                    let unit = (after.center() - before.center()) / rows as f64;
-                    if unit >= 1.0 && !after.at_bottom() {
-                        self.scrollbar_pixels_per_row = Some(unit);
+                    let delta = after.center() - before.center();
+                    if delta >= rows as f64 && !after.at_bottom() {
+                        self.scrollbar_calibrated_pixels += delta;
+                        self.scrollbar_calibrated_rows += rows;
                     }
                 }
             } else {
@@ -1831,6 +1855,83 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn large_inventory_scrollbar_quantization_accepts_full_turns_and_rejects_short_scrolls() {
+        // Real 2,665-artifact 1080p scrollbar positions: consecutive 5-row
+        // turns alternate between 11 px and 12 px due to integer pixel rounding.
+        let p0 = ScrollThumb {
+            top: 100.0,
+            bottom: 128.0,
+        };
+        let p1 = ScrollThumb {
+            top: 111.0,
+            bottom: 139.0,
+        };
+        let p2 = ScrollThumb {
+            top: 123.0,
+            bottom: 151.0,
+        };
+        let p3 = ScrollThumb {
+            top: 133.0,
+            bottom: 161.0,
+        };
+
+        // Turn 1: 11 px -> initial calibration 2.2 px/row.
+        assert_eq!(scroll_advance_from_thumb(p0, p1, GRID_ROWS, None), Some(5));
+        let unit_turn1 = (p1.center() - p0.center()) / GRID_ROWS as f64;
+        // Turn 2: 12 px (+1 px quantization over 11 px) must confirm 5 rows.
+        assert_eq!(
+            scroll_advance_from_thumb(p1, p2, GRID_ROWS, Some(unit_turn1)),
+            Some(5)
+        );
+        assert_eq!(
+            resolve_scroll_advance(None, Some(p1), Some(p2), GRID_ROWS, Some(unit_turn1)),
+            Some(VerifiedScrollOutcome::AdvancedRows(5))
+        );
+        // Turn 3: 10 px (-1 px quantization under 11 px) must still confirm 5 rows.
+        assert_eq!(
+            scroll_advance_from_thumb(p2, p3, GRID_ROWS, Some(unit_turn1)),
+            Some(5)
+        );
+
+        // Even larger inventory (~2.0 px/row): 10 px then 11 px must confirm 5 rows.
+        let dense_before = ScrollThumb {
+            top: 110.0,
+            bottom: 138.0,
+        };
+        let dense_after = ScrollThumb {
+            top: 121.0,
+            bottom: 149.0,
+        };
+        assert_eq!(
+            scroll_advance_from_thumb(dense_before, dense_after, GRID_ROWS, Some(2.0)),
+            Some(5)
+        );
+
+        // A genuinely truncated 4-row or 3-row scroll must NOT be misread as 5.
+        let short_4 = ScrollThumb {
+            top: 120.0,
+            bottom: 148.0,
+        };
+        assert_eq!(
+            scroll_advance_from_thumb(p1, short_4, GRID_ROWS, Some(unit_turn1)),
+            Some(4)
+        );
+        let short_3 = ScrollThumb {
+            top: 118.0,
+            bottom: 146.0,
+        };
+        assert_eq!(
+            scroll_advance_from_thumb(p1, short_3, GRID_ROWS, Some(unit_turn1)),
+            Some(3)
+        );
+        // A stalled scroll mid-list still fails confirmation.
+        assert_eq!(
+            resolve_scroll_advance(None, Some(p1), Some(p1), GRID_ROWS, Some(unit_turn1)),
+            None
+        );
     }
 
     #[test]
