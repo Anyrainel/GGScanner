@@ -41,6 +41,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - name: Check bundled capture keys
         run: |
           python -m unittest discover -s scripts -p test_check_capture_keys.py
@@ -68,6 +72,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s scripts -p test_retire_legacy_downloads.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s scripts -p test_check_capture_apps.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p genshin_scanner --features capture --lib -- capture:: continuous:: export_metadata_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p yas_core --features ort --lib --test window_enumeration
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p genshin_scanner --lib scan_worker::tests
@@ -76,7 +84,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p good_tools_app --features test-as-invoker --test ui_error --test update_restart --test shared_games --test gui_layout --test gui_feedback
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p good_tools_app --features capture,test-as-invoker --test ui_error --test shared_games --test gui_layout --test gui_feedback
+          cargo test -p good_tools_app --features capture,test-as-invoker --test ui_error --test shared_games --test gui_layout --test gui_feedback --test capture_completion
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p good_tools_app --features capture,test-as-invoker --lib feedback_tests
 

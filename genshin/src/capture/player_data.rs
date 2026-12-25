@@ -17,7 +17,7 @@ use crate::game_data::types::{to_good_key, DataCache, Property, SkillType};
 
 // --- Game-internal property IDs (content IDs, stable within a version) ---
 // These come from the game's `AvatarInfo.prop_map` and may shift across major versions.
-const PROP_LEVEL: u32 = 4001;
+pub(super) const PROP_LEVEL: u32 = 4001;
 const PROP_ASCENSION: u32 = 1002;
 // `avatar_type == 1` means a formal (playable) character, filtering out trial/test avatars.
 const AVATAR_TYPE_FORMAL: u32 = 1;

@@ -23,13 +23,17 @@ login as the inventory. One-time packet exports and the `data` object of
 continuous responses carry the same verified UID metadata.
 
 Genshin packet capture reads the public game UID from a successful incoming
-login response and exports it as `metadata.uid`. The reviewed 7.2 layout uses
-`GetPlayerTokenRsp.uid` (field 9), success return code 14, key ID 440 and RSA
-server seed 477. The seed in that exact field must decrypt with a bundled login
-key to eight bytes before the UID is accepted. This layout matches both the
-[published protocol](https://github.com/MeChen618/AstaPS/blob/a49f51aa6f2787ffbc25cee46801b70dee860d23/src/main/proto/GetPlayerTokenRsp.proto)
-and a retained official-server login response. Command IDs are not used to
-guess identity. The HoYoverse account identifier in field 5 is not the game UID.
+login response and exports it as `metadata.uid`. The game UID remains in
+field 9 across the reviewed [7.3](https://github.com/MeChen618/AstaPS/blob/d763a4a928fdac7c67cf18a4921845124cbeeaec/src/main/proto/GetPlayerTokenRsp.proto)
+and [7.2](https://github.com/MeChen618/AstaPS/blob/a49f51aa6f2787ffbc25cee46801b70dee860d23/src/main/proto/GetPlayerTokenRsp.proto)
+layouts. Exactly one full layout must validate, including its own success
+status and login proof. The HoYoverse account identifier is excluded.
+
+For 7.3, the character and store notifications have typed readers for small
+batches. The generic readers still cover other command IDs and wrappers.
+Character and item batches merge by identity within a login. One-time
+export waits for the selected categories. Continuous sync waits for the
+roster, weapons and artifacts, then adds achievements when available.
 
 Packet headers and bodies are decoded separately. In particular, the legacy
 `PacketHead.user_id` schema field is not an identity source; current retained
@@ -55,3 +59,17 @@ creating one when necessary; data without a UID routes to Default. The currently
 viewed profile does not select the destination. Manual imports can offer an
 explicit account-binding review. This fallback is an import rule, not permission
 for GGScanner packet capture to omit its UID.
+
+## When login UID verification fails
+
+No new capture export is available. For a manual import, use an OCR export
+and confirm the destination account. A previously saved file may belong to
+a different session.
+
+Run `python scripts/check_capture_apps.py` from GGScanner with Python 3.11+
+to compare the dependency commits in the public [Irminsul](https://github.com/konkers/irminsul/blob/main/Cargo.lock)
+and [Moongazer (望月)](https://github.com/Moongazer-Project/Moongazer/blob/main/Cargo.lock)
+lockfiles with `docs/capture-upstreams.json`. The read-only check exits with
+0 for matching revisions, 1 for differences requiring review, or 2 if either
+comparison could not be verified. It makes no changes to the reviewed
+revisions. Matching commits alone cannot establish login compatibility.

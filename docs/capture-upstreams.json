@@ -4,18 +4,18 @@
   "sources": [
     {
       "repository": "konkers/auto-artifactarium",
-      "reviewed_revision": "7dafbf0af0bfece23e46382dd3f991d39a5436ac",
+      "reviewed_revision": "971b063d65e1ab8a6a411f25422c7a01d4af783c",
       "files": {
         "Cargo.toml": "e34b8ee73572d81c4b6ebaae23a66f813e9522d1",
         "src/connection.rs": "71f4282d1489533e2480fb65dd5c3a8f3c9811d7",
         "src/crypto.rs": "5b04def0fada32db4a8f1d7f1f5591591d05adbd",
         "src/cs_rand.rs": "bd750803cc8c368d213938333cda1f8912d7e997",
         "src/kcp.rs": "41b7a9fceb9f061dfc6f8bd39a6dcdc5c18da35f",
-        "src/lib.rs": "a9f51bd1ab7115231ace115f271277530aafc83e",
+        "src/lib.rs": "ab5aa3de4b160fa0373037eac81cb58cd9b71683",
         "src/unk_util.rs": "c97f1d55e12eb9636c7066b072d043642b725eb3",
         "keys/private_key_4.pem": "314f0f837efc8ab8fa33bb4d9330c82c5f215037",
         "keys/private_key_5.pem": "f1636adbe83211b1947151edc3df04eed0f24098",
-        "protos/protos.proto": "619866a50b93d2b1b50ee09e87581213b85ee808"
+        "protos/protos.proto": "30009ed71a9f686e485df06c41528778c942bba5"
       }
     },
     {
@@ -48,30 +48,30 @@
     },
     {
       "repository": "tawan475/teyvat.me-capture",
-      "reviewed_revision": "05a3bb8b0f8c02432c307ae43ba68277e2141206",
+      "reviewed_revision": "100e660baee8daf92af2cba993d131ea953299d5",
       "files": {
-        "crates/protocol/src/lib.rs": "f0b4670de03923519f36f7049552b5c405b5e27c",
-        "crates/protocol/src/unk_util.rs": "5bd6b62d83e2a1e1143198817cc7c9007e1b0b14"
+        "crates/protocol/src/lib.rs": "2dad17e57b188d6b1ac2bdbe8ac2ebbea663c730",
+        "crates/protocol/src/unk_util.rs": "abc861bbd09c59d54c2bb6e61016c2ad8be8d92b"
       }
     },
     {
       "repository": "MeChen618/AstaPS",
-      "reviewed_revision": "a49f51aa6f2787ffbc25cee46801b70dee860d23",
+      "reviewed_revision": "d763a4a928fdac7c67cf18a4921845124cbeeaec",
       "files": {
-        "src/main/proto/GetPlayerTokenRsp.proto": "c9812bd173a321f16fab8cb744f8c03864c67348"
+        "src/main/proto/GetPlayerTokenRsp.proto": "3e0279fe67088370645d9b6cf5ed0c25533c6793"
       }
     }
   ],
   "local_files": {
     "vendor/auto-artifactarium/Cargo.toml": "359c6d280bc3f00a39d0f61fef70011ff65813f4dbfa5e6d82e10613f00b5aa7",
-    "vendor/auto-artifactarium/protos/protos.proto": "0f0744decd88ad6ff6219e11f351acbe777cd4584bc7423460b2c1af633575fa",
+    "vendor/auto-artifactarium/protos/protos.proto": "2efd9bf07796c7ef2a4502c980dc47ebe2ae2f359858c097bbd9a6892c779e5f",
     "vendor/auto-artifactarium/keys/private_key_4.pem": "c43fafade9dbc63440339fab24fa19d5ae78bc69e60d66ee956d951d6ff6392f",
     "vendor/auto-artifactarium/keys/private_key_5.pem": "6a3fbd53387f9d13230f8558e40df18ad3a8fc11fc23da83a202eedc3bd70ce3",
     "vendor/auto-artifactarium/src/connection.rs": "15e6759fdfaaa6ec78fe8d7fd639a63a0d5a8fcb4539f5eed481e12b8021eb4d",
     "vendor/auto-artifactarium/src/crypto.rs": "ce1cd99455909cad1817f3dd79f8d9e0c4cc636488df625e8649c0adfcc09fad",
     "vendor/auto-artifactarium/src/cs_rand.rs": "df9fba860112fa059c0b1219518faffc28b5a464eeb1dfbde03aaf1665e310d6",
     "vendor/auto-artifactarium/src/kcp.rs": "f7e2a8a598d4d19ce8d8fd6654aeb43d8b84804e21fe4c2ea30b6cf1a32bd070",
-    "vendor/auto-artifactarium/src/lib.rs": "7777827b31e7ee818ad25c6a522b67a082a6823f20432e2a2872440524b4987e",
+    "vendor/auto-artifactarium/src/lib.rs": "4961dd87723c541c633ed2dd2f00f5bd3f89487f805406adcdc322f21e3631a5",
     "vendor/auto-artifactarium/src/unk_util.rs": "7ee2e69a385ef8212e69146329e16906860874036af7c47055434696f85d8019",
     "experimental/hsr/Cargo.toml": "d3456acee5042afbd5a936ae5a37a27a98f1f9c79ae579a52e701eb641e6232c",
     "experimental/hsr/src/packet_capture/protocol.rs": "69de2abf0a9ee6b2673b0b06f88a51a767ee7d130b65e39afc55d9011b4fff71",
@@ -89,12 +89,12 @@
     "experimental/hsr/src/packet_capture/proto/Relic.rs": "6be2155157603a2fdbc90da171ed5a2e718e3d43f7cb0ff9e24fd4cae68a5d20",
     "experimental/hsr/src/packet_capture/proto/RelicAffix.rs": "51781661a10cd1e3267e5d3a2a5613f9e2feeffc799ae3fea70f19cac5984ebf",
     "experimental/hsr/src/network/identity.rs": "1a53495bc7910c4ce53a8154a1e726b5b872d3354ea49921d841d090d0f16564",
-    "vendor/auto-artifactarium/src/identity.rs": "b66da037bc88be6e5a68af2ea0a30feb33eb885548b5d62f18ae1ffcffe7e3dd",
+    "vendor/auto-artifactarium/src/identity.rs": "fee7b770328c7aade96770dda682cab763fcec37932dfb4f91e09aee55327dd9",
     "genshin/src/capture/mod.rs": "c6eb79a558e05ac4c02231ad9ef2aa5259b4670ac8b7f0c3b89dfe983c04e306",
     "genshin/src/capture/inventory_updates.rs": "6e9fb078ba77fc361482494e0c8f11818e06931307abc933070c857478ff76b4",
-    "genshin/src/capture/monitor.rs": "a02da312277ceef63a087986127ead2f4ff2184c94d2965286417dcda84c4dad",
-    "genshin/src/capture/player_data.rs": "287791758493496d66a3c017af9690683ae5d8eb7dec5ea946251bfc890970a2",
-    "experimental/hsr/src/packet_capture/mod.rs": "a1db54bdc75c1ab4a9357d953f9664a6701dff34cfe9fbc67e6c7af45cb0efd5",
+    "genshin/src/capture/monitor.rs": "1c2d16cabc7056f9b06280b1bd329b156fdefb0697970deaf72a4fd22d87f011",
+    "genshin/src/capture/player_data.rs": "56b6c927e8b75ebd40127c429188e9d8a6949ebc93f44223ac30c8d53a2fdbae",
+    "experimental/hsr/src/packet_capture/mod.rs": "721bec31728365e17ee023d3c8391623cc370e76a9c30b37543e014bcb864c5a",
     "experimental/hsr/src/packet_capture/inventory.rs": "95c250e7acae5828021333835dc59fed3359ff69bf0388a39b4719e417ae0265",
     "experimental/hsr/src/packet_capture/inventory_sync.rs": "2c1389cdeb7f1833fc09dd1cb02da6752473bb6d445a8fe8715f825c2bf5e6cd",
     "experimental/hsr/src/scanner_export.rs": "588ccebec6224f01ba1affbd8255e261b48c3022ef39b6d243e44f619a6720f4"

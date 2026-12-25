@@ -1003,7 +1003,8 @@ mod tests {
     #[test]
     fn embedded_dispatch_keys_are_pinned_and_decodable() {
         let keys = load_embedded_dispatch_keys().unwrap();
-        assert_eq!(keys.len(), 32);
+        assert_eq!(keys.len(), 33);
+        assert!(keys.contains_key(&2380174613));
         assert!(keys.contains_key(&2766937619));
         assert!(keys.values().all(|key| key.len() >= 4_096));
         assert_eq!(HSR_PACKET_PORTS, [23301, 23302]);

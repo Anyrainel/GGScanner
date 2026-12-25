@@ -109,13 +109,14 @@ pub fn show_status(
     if running {
         #[cfg(all(feature = "capture", target_os = "windows"))]
         if state.user_config.continuous_capture {
-            if let Some(uid) = state
-                .server_capture_state
-                .try_lock()
-                .ok()
-                .and_then(|s| s.uid)
-            {
-                ui.label(format!("UID: {uid}"));
+            if let Ok(capture) = state.server_capture_state.try_lock() {
+                if let Some(error) = capture.error.as_deref() {
+                    if let Some(hint) = super::capture_tab::unverified_uid_hint(error) {
+                        ui.colored_label(super::theme::ERROR, hint.text(l));
+                    }
+                } else if let Some(uid) = capture.uid {
+                    ui.label(format!("UID: {uid}"));
+                }
             }
         }
         let stopping = handle.as_ref().is_some_and(TaskHandle::is_stopping);
@@ -261,6 +262,20 @@ mod feedback_tests {
                     None => assert!(!texts.iter().any(|(text, _)| text.starts_with("UID:"))),
                 }
             }
+
+            {
+                let mut capture = state.server_capture_state.lock().unwrap();
+                capture.uid = Some(800_000_001);
+                capture.error = Some("The Genshin login UID could not be verified. Update GGScanner and log in again.".into());
+            }
+            let failed = rendered_text(&ctx, &mut state, &mut handle);
+            assert!(!failed.iter().any(|(text, _)| text.starts_with("UID:")));
+            assert!(failed
+                .iter()
+                .any(|(text, _)| text.contains("UID") && text.contains("OCR")));
+            state.server_capture_state.lock().unwrap().error = None;
+            let recovered = rendered_text(&ctx, &mut state, &mut handle);
+            assert!(recovered.iter().any(|(text, _)| text == "UID: 800000001"));
 
             state.user_config.continuous_capture = false;
             let disabled = rendered_text(&ctx, &mut state, &mut handle);

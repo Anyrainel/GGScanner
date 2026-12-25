@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Context, Result};
-use auto_artifactarium::r#gen::protos::{AvatarInfo, Item, Unk};
+use auto_artifactarium::r#gen::protos::{AvatarDataNotify, AvatarInfo, Item, PacketWithItems, Unk};
 use auto_artifactarium::{GameCommand, GamePacket, GameSniffer, PacketDirection};
 use base64::prelude::*;
 use protobuf::Message;
@@ -453,6 +453,9 @@ impl CaptureMonitor {
                 continue;
             }
 
+            // A small roster may also carry nested equipped items. Recognize
+            // the roster first so it never stands in for the whole backpack.
+            let roster = reviewed_roster(&command);
             if let Some(guids) = self
                 .player_data
                 .uid()
@@ -483,7 +486,13 @@ impl CaptureMonitor {
                     state.has_achievements = true;
                     state.achievement_count = self.player_data.achievement_count();
                 }
-            } else if let Some(items) = try_match_items(&command.proto_data).or_else(|| {
+            } else if let Some(items) = reviewed_store(&command).or_else(|| {
+                if roster.is_some() {
+                    return None;
+                }
+                if let Some(items) = try_match_items(&command.proto_data) {
+                    return Some(items);
+                }
                 if !self.accepts_incremental_updates() {
                     return None;
                 }
@@ -511,17 +520,16 @@ impl CaptureMonitor {
                     // a family must not make subsequent deltas unavailable.
                     state.has_items |= state.weapon_count > 0 && state.artifact_count > 0;
                 }
-            } else if let Some(avatars) = try_match_avatars(&command.proto_data).or_else(|| {
-                if !self.accepts_incremental_updates() {
-                    return None;
-                }
-                find_best_field::<AvatarInfo>(&command.proto_data, 1, |avatar| {
-                    avatar.avatar_type == 1
-                        && avatar.avatar_id >= 10_000_000
-                        && !avatar.prop_map.is_empty()
+            } else if let Some(avatars) = roster
+                .or_else(|| try_match_avatars(&command.proto_data))
+                .or_else(|| {
+                    if !self.accepts_incremental_updates() {
+                        return None;
+                    }
+                    find_best_field::<AvatarInfo>(&command.proto_data, 1, formal_avatar)
+                        .map(|(_, avatars)| avatars)
                 })
-                .map(|(_, avatars)| avatars)
-            }) {
+            {
                 log_info!(
                     "捕获到角色数据包 (cmd={})，共 {} 个角色",
                     "Captured avatar packet (cmd={}), {} avatars",
@@ -529,11 +537,8 @@ impl CaptureMonitor {
                     avatars.len(),
                 );
                 data_changed = true;
-                if self.continuous.is_some() {
-                    self.player_data.merge_characters(&avatars);
-                } else {
-                    self.player_data.process_characters(&avatars);
-                }
+                // Both modes can receive more than one roster batch per login.
+                self.player_data.merge_characters(&avatars);
                 if let Ok(mut state) = self.state.lock() {
                     state.has_characters = true;
                     state.character_count = self.player_data.character_count();
@@ -801,6 +806,43 @@ fn infer_finish_timestamp_tag(records: &[HashMap<u32, u64>]) -> Option<u32> {
         .into_iter()
         .max_by_key(|(_, count)| *count)
         .map(|(tag, _)| tag)
+}
+
+// Reviewed notifications can be smaller than the thresholds used for unknown
+// commands. Require both the typed envelope and actual inventory evidence.
+fn reviewed_store(command: &GameCommand) -> Option<Vec<Item>> {
+    if !command.is_player_store_notify() {
+        return None;
+    }
+    let items = command.parse_proto::<PacketWithItems>().ok()?.items;
+    let gear: Vec<_> = items
+        .into_iter()
+        .filter(|item| {
+            item.guid != 0
+                && item.item_id != 0
+                && item.has_equip()
+                && (item.equip().has_weapon() || item.equip().has_reliquary())
+        })
+        .collect();
+    (!gear.is_empty()).then_some(gear)
+}
+
+fn formal_avatar(avatar: &AvatarInfo) -> bool {
+    avatar.guid != 0
+        && avatar.avatar_id >= 10_000_000
+        && avatar.avatar_type == 1
+        && avatar
+            .prop_map
+            .contains_key(&super::player_data::PROP_LEVEL)
+}
+
+fn reviewed_roster(command: &GameCommand) -> Option<Vec<AvatarInfo>> {
+    if !command.is_avatar_data_notify() {
+        return None;
+    }
+    let avatars = command.parse_proto::<AvatarDataNotify>().ok()?.avatar_list;
+    let formal: Vec<_> = avatars.into_iter().filter(formal_avatar).collect();
+    (!formal.is_empty()).then_some(formal)
 }
 
 /// Field-number-agnostic item packet detection.
@@ -1827,54 +1869,240 @@ mod tests {
         command.to_bytes()
     }
 
-    fn identity_inventory(guid_offset: u64) -> (Vec<u8>, Vec<u8>) {
-        use auto_artifactarium::r#gen::protos::{Equip, PropValue, Reliquary, Weapon};
-
-        let mut items = Unk::new();
+    fn inventory_records(base: u64) -> (Vec<Item>, Vec<AvatarInfo>) {
+        use auto_artifactarium::r#gen::protos::{PropValue, Reliquary, Weapon};
+        let mut items = Vec::new();
         for index in 1..=6 {
             let mut weapon = Weapon::new();
             weapon.level = 20;
-            let mut equip = Equip::new();
-            equip.set_weapon(weapon);
-            let mut item = Item::new();
-            item.item_id = 201;
-            item.guid = guid_offset + index;
-            item.set_equip(equip);
-            items
-                .mut_unknown_fields()
-                .add_length_delimited(3, item.write_to_bytes().unwrap());
+            let mut sword = Item::new();
+            sword.item_id = 201;
+            sword.guid = base + index;
+            sword.mut_equip().set_weapon(weapon);
+            items.push(sword);
 
             let mut artifact = Reliquary::new();
             artifact.level = 1;
             artifact.main_prop_id = 1;
-            let mut equip = Equip::new();
-            equip.set_reliquary(artifact);
-            let mut item = Item::new();
-            item.item_id = 101;
-            item.guid = guid_offset + 10 + index;
-            item.set_equip(equip);
-            items
-                .mut_unknown_fields()
-                .add_length_delimited(3, item.write_to_bytes().unwrap());
+            let mut flower = Item::new();
+            flower.item_id = 101;
+            flower.guid = base + 10 + index;
+            flower.mut_equip().set_reliquary(artifact);
+            items.push(flower);
         }
-        let mut avatars = Unk::new();
+        let mut avatars = Vec::new();
         for index in 1..=4 {
             let mut avatar = AvatarInfo::new();
             avatar.avatar_id = 10_000_000 + index;
-            avatar.guid = guid_offset + 100 + u64::from(index);
+            avatar.guid = base + 100 + u64::from(index);
             avatar.avatar_type = 1;
             let mut level = PropValue::new();
             level.val = 20;
             avatar.prop_map.insert(4001, level);
             avatar.prop_map.insert(1002, PropValue::new());
-            avatars
-                .mut_unknown_fields()
-                .add_length_delimited(10, avatar.write_to_bytes().unwrap());
+            avatars.push(avatar);
         }
+        (items, avatars)
+    }
+
+    fn identity_inventory(guid_offset: u64) -> (Vec<u8>, Vec<u8>) {
+        let (items, avatars) = inventory_records(guid_offset);
         (
-            identity_command_frame(&items.write_to_bytes().unwrap()),
-            identity_command_frame(&avatars.write_to_bytes().unwrap()),
+            batch(65500, 3, &items).to_bytes(),
+            batch(65500, 10, &avatars).to_bytes(),
         )
+    }
+
+    // Reuse the fictional 7.2 fixture's signed-in account proof. Spell out
+    // the 7.3 wire fields independently of the production schema constants.
+    fn login_73(monitor: &mut CaptureMonitor, conv: u32, uid: u32) {
+        let mut frame =
+            GameCommand::try_new(identity_token(uid), PacketDirection::Received).unwrap();
+        let old = Unk::parse_from_bytes(&frame.proto_data).unwrap();
+        let Some(UnknownValueRef::LengthDelimited(proof)) = old.unknown_fields().get(477) else {
+            panic!("missing synthetic login proof");
+        };
+        let mut body = Vec::new();
+        push_message_field(6, b"900000002", &mut body);
+        push_varint_field(9, u64::from(uid), &mut body);
+        // Success is omitted in proto3. The previous status field is unrelated.
+        push_varint_field(14, 42, &mut body);
+        push_message_field(253, proof, &mut body);
+        push_varint_field(551, 5, &mut body);
+        frame.command_id = 5855;
+        frame.proto_data = body;
+        monitor.process_packet(identity_control_frame(0xff, None, false));
+        monitor.process_packet(identity_control_frame(0x145, Some(conv), true));
+        monitor.process_packet(identity_kcp_frame(conv, 0, &frame.to_bytes(), true));
+        assert_eq!(monitor.state.lock().unwrap().uid, Some(uid));
+    }
+
+    fn batch<T: Message>(id: u16, field: u32, entries: &[T]) -> GameCommand {
+        let mut body = Vec::new();
+        for entry in entries {
+            push_message_field(field, &entry.write_to_bytes().unwrap(), &mut body);
+        }
+        let mut command =
+            GameCommand::try_new(identity_command_frame(&body), PacketDirection::Received).unwrap();
+        command.command_id = id;
+        command
+    }
+
+    fn inventory_73(base: u64) -> (Vec<Item>, Vec<AvatarInfo>, GameCommand) {
+        let (mut items, mut avatars) = inventory_records(base);
+        items.truncate(2);
+        avatars.truncate(2);
+        avatars[0].equip_guid_list = items.iter().map(|item| item.guid).collect();
+        let achievements = achievement_packet(
+            5,
+            7,
+            13,
+            &[
+                (80002, Some(1_700_000_000)),
+                (80001, Some(1_600_000_000)),
+                (80003, None),
+                (80004, None),
+                (80005, None),
+            ],
+        );
+        let command = GameCommand::try_new(
+            identity_command_frame(&achievements),
+            PacketDirection::Received,
+        )
+        .unwrap();
+        (items, avatars, command)
+    }
+
+    #[test]
+    fn capture_73_small_batches_need_incoming_direction_id_field_and_record_shape() {
+        let (mut monitor, _) = identity_test_monitor();
+        let (mut items, mut avatars, _) = inventory_73(1000);
+        let mut outgoing = batch(28546, 14, &items);
+        outgoing.direction = PacketDirection::Sent;
+        monitor.process_commands(vec![
+            outgoing,
+            batch(65500, 14, &items),
+            batch(28546, 8, &items),
+            batch(65500, 3, &avatars),
+            batch(3249, 6, &avatars),
+        ]);
+        items[0].guid = 0;
+        avatars[0].prop_map.remove(&4001);
+        monitor.process_commands(vec![
+            batch(28546, 14, &items[..1]),
+            batch(3249, 3, &avatars[..1]),
+        ]);
+        assert_eq!(monitor.player_data.weapon_count(), 0);
+        assert_eq!(monitor.player_data.artifact_count(), 0);
+        assert_eq!(monitor.player_data.character_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn capture_73_all_target_combinations_and_split_batches() {
+        let uid = 800_000_001;
+        let (items, avatars, achievements) = inventory_73(u64::from(uid) << 32);
+        for mask in 1..16 {
+            let (mut monitor, _) = identity_test_monitor();
+            monitor.continuous = None;
+            let settings = CaptureExportSettings {
+                include_characters: mask & 1 != 0,
+                include_weapons: mask & 2 != 0,
+                include_artifacts: mask & 4 != 0,
+                include_achievements: mask & 8 != 0,
+                ..Default::default()
+            };
+            monitor.targets = settings.clone();
+            login_73(&mut monitor, 73, uid);
+            let batches = [
+                (
+                    1,
+                    vec![batch(3249, 3, &avatars[..1]), batch(3249, 3, &avatars[1..])],
+                ),
+                (2, vec![batch(28546, 14, &items[..1])]),
+                (4, vec![batch(28546, 14, &items[1..])]),
+                (8, vec![achievements.clone()]),
+            ];
+            let mut missing = mask;
+            for (flag, commands) in batches {
+                monitor.process_commands(commands);
+                missing &= !flag;
+                assert_eq!(
+                    monitor.state.lock().unwrap().complete,
+                    missing == 0,
+                    "mask={mask} flag={flag}"
+                );
+                if missing == 0 {
+                    break;
+                }
+            }
+            let (_sender, receiver) = mpsc::unbounded_channel();
+            let export = monitor
+                .run_capture(receiver, &settings)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(export.metadata.unwrap().uid.as_deref(), Some("800000001"));
+            assert_eq!(
+                export.characters.map(|v| v.len()),
+                settings.include_characters.then_some(2)
+            );
+            assert_eq!(
+                export.weapons.map(|v| v[0].location.clone()),
+                settings
+                    .include_weapons
+                    .then(|| "TestCharacter1".to_string())
+            );
+            assert_eq!(
+                export.artifacts.map(|v| v[0].location.clone()),
+                settings
+                    .include_artifacts
+                    .then(|| "TestCharacter1".to_string())
+            );
+            assert_eq!(
+                export.achievements,
+                settings.include_achievements.then(|| vec![80001, 80002])
+            );
+        }
+    }
+
+    #[test]
+    fn capture_73_continuous_requires_full_inventory_and_clears_on_switch() {
+        use crate::continuous::ContinuousCapture;
+        let uid = 800_000_001;
+        let base = u64::from(uid) << 32;
+        let (mut monitor, latest) = identity_test_monitor();
+        login_73(&mut monitor, 73, uid);
+        let (items, avatars, achievements) = inventory_73(base);
+        let response = || ContinuousCapture::response(Some(&latest));
+        monitor.process_commands(vec![
+            batch(28546, 14, &items[1..]),
+            batch(3249, 3, &avatars),
+        ]);
+        assert_eq!(response().0, 503);
+        monitor.process_commands(vec![batch(28546, 14, &items[..1])]);
+        let (status, first) = response();
+        assert_eq!(status, 200);
+        assert_eq!(first["data"]["metadata"]["uid"], "800000001");
+        assert!(first["data"].get("achievements").is_none());
+        monitor.process_commands(vec![achievements]);
+        assert_eq!(
+            response().1["data"]["achievements"],
+            serde_json::json!([80001, 80002])
+        );
+        monitor.process_commands(vec![GameCommand::try_new(
+            inventory_delete_packet(&[base + 1]),
+            PacketDirection::Received,
+        )
+        .unwrap()]);
+        assert_eq!(response().1["data"]["weapons"], serde_json::json!([]));
+        login_73(&mut monitor, 74, uid + 1);
+        assert_eq!(response().0, 503);
+        let (items, avatars, _) = inventory_73(u64::from(uid + 1) << 32);
+        monitor.process_commands(vec![batch(3249, 3, &avatars), batch(28546, 14, &items)]);
+        let (_, next) = response();
+        assert_ne!(first["sessionId"], next["sessionId"]);
+        assert_eq!(next["data"]["metadata"]["uid"], "800000002");
+        assert!(next["data"].get("achievements").is_none());
     }
 
     fn identity_begin_login(monitor: &mut CaptureMonitor, conv: u32, uid: u32) {

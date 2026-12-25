@@ -276,3 +276,41 @@ Validation passed 219 Star Rail tests, 21 shared-game app integration tests,
 embedded generator's byte-for-byte `--check`, live verification of both key
 sources, Rust formatting and all 35 reviewed local source fingerprints. Embedded
 and current website reference IDs match exactly across all three inventory families.
+
+## Genshin 7.3 login identity schema — 2026-12-24
+
+Reviewed AstaPS
+[`d763a4a928fdac7c67cf18a4921845124cbeeaec`](https://github.com/MeChen618/AstaPS/blob/d763a4a928fdac7c67cf18a4921845124cbeeaec/src/main/proto/GetPlayerTokenRsp.proto)
+for Genshin 7.3 (`CmdId: 5855`). The [contributor](https://github.com/Anyrainel/GGScanner/pull/33)
+reported a cross-check against an official-server response. The release review
+used synthetic login replay. Game UID remains at field 9, success return code moved from 14
+to 11 (field 14 is now `secret_key_seed`), key ID moved from 440 to 551, and
+the RSA-encrypted 8-byte `server_rand_key` moved from 477 to 253 (verified to
+decrypt to 8 bytes with `private_key_5.pem`; account UID moved from field 5 to
+field 6 and remains excluded).
+
+`vendor/auto-artifactarium/src/identity.rs` now validates both the reviewed 7.3
+and 7.2 token schemas with strict per-schema field/type/uniqueness checks and
+rejects ambiguous payloads that match multiple schemas. Private login dumps
+remain outside source control.
+
+## Genshin 7.3 inventory and export review — 2026-12-25
+
+[Irminsul 0.2.4](https://github.com/konkers/irminsul/blob/v0.2.4/Cargo.toml)
+adopts [the updated roster and store envelopes](https://github.com/konkers/auto-artifactarium/commit/971b063d65e1ab8a6a411f25422c7a01d4af783c).
+The inner item and avatar schemas are unchanged. GGScanner checks both the
+command and the typed records for small batches. Other versions still use
+structural matching. No changes were needed to the GOOD rarity filters.
+
+[Moongazer](https://github.com/Moongazer-Project/Moongazer/blob/v0.8.3/Cargo.toml)
+uses [Teyvat.me 1.18.13](https://github.com/tawan475/teyvat.me-capture/blob/100e660baee8daf92af2cba993d131ea953299d5/crates/protocol/src/unk_util.rs).
+Reviewed login identity, record shape checks, achievement detection and
+inventory changes. GGScanner requires a verified login and never falls back
+to guessing the UID from item ownership. Its achievement export remains a
+list of completed IDs. No new export categories were added.
+
+Offline replays cover all 15 target combinations, small and split batches,
+equipped locations, late achievements, deletions and account switches.
+The shared build also requires the current public Star Rail reference table.
+One entry was added from the combined StarDB and Reliquary tables without
+changing existing entries or Star Rail's supported identity layouts.
