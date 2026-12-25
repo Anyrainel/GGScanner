@@ -98,8 +98,8 @@ pub enum ConnectionPacket {
 
 #[repr(u16)]
 enum CommandId {
-    AvatarDataNotify = 6586,
-    PlayerStoreNotify = 8132,
+    AvatarDataNotify = 3249,
+    PlayerStoreNotify = 28546,
 }
 
 /// A framed game command with separate protobuf header and body.

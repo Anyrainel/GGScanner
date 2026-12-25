@@ -23,13 +23,17 @@ login as the inventory. One-time packet exports and the `data` object of
 continuous responses carry the same verified UID metadata.
 
 Genshin packet capture reads the public game UID from a successful incoming
-login response and exports it as `metadata.uid`. The reviewed 7.2 layout uses
-`GetPlayerTokenRsp.uid` (field 9), success return code 14, key ID 440 and RSA
-server seed 477. The seed in that exact field must decrypt with a bundled login
-key to eight bytes before the UID is accepted. This layout matches both the
-[published protocol](https://github.com/MeChen618/AstaPS/blob/a49f51aa6f2787ffbc25cee46801b70dee860d23/src/main/proto/GetPlayerTokenRsp.proto)
-and a retained official-server login response. Command IDs are not used to
-guess identity. The HoYoverse account identifier in field 5 is not the game UID.
+login response and exports it as `metadata.uid`. The game UID remains in
+field 9 across the reviewed [7.3](https://github.com/MeChen618/AstaPS/blob/d763a4a928fdac7c67cf18a4921845124cbeeaec/src/main/proto/GetPlayerTokenRsp.proto)
+and [7.2](https://github.com/MeChen618/AstaPS/blob/a49f51aa6f2787ffbc25cee46801b70dee860d23/src/main/proto/GetPlayerTokenRsp.proto)
+layouts. Exactly one full layout must validate, including its own success
+status and login proof. The HoYoverse account identifier is excluded.
+
+For 7.3, the character and store notifications have typed readers for small
+batches. The generic readers still cover other command IDs and wrappers.
+Character and item batches merge by identity within a login. One-time
+export waits for the selected categories. Continuous sync waits for the
+roster, weapons and artifacts, then adds achievements when available.
 
 Packet headers and bodies are decoded separately. In particular, the legacy
 `PacketHead.user_id` schema field is not an identity source; current retained

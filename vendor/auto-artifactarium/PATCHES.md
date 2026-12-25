@@ -23,6 +23,10 @@ No private capture frames or session material are included in the tests.
 
 ## Genshin UID capture and command framing
 
+The typed roster and inventory envelopes and their command IDs follow
+[Irminsul's 7.3 dependency](https://github.com/konkers/auto-artifactarium/commit/971b063d65e1ab8a6a411f25422c7a01d4af783c).
+The application also retains structural matching for rotated layouts.
+
 GameCommand now retains PacketHead and protobuf body separately. Session seed
 timing comes only from the header. A complete decrypted command can be rebuilt
 with `to_bytes()` so debug dumps retain framing boundaries. Incoming direction
