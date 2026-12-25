@@ -255,30 +255,62 @@ pub fn error_card(ui: &mut egui::Ui, l: Lang, error: &UiError) {
 }
 
 pub fn export_file(ui: &mut egui::Ui, l: Lang, path: &str) {
-    let error_id = ui.id().with(("reveal-export-error", path));
-    if super::theme::secondary_action(ui, l.t("打开文件夹", "Open folder")).clicked() {
-        match super::file_location::reveal_file(path) {
-            Ok(()) => ui.ctx().data_mut(|data| data.remove::<UiError>(error_id)),
-            Err(error) => {
-                let error = UiError::from_anyhow(
-                    super::state::UiText::new(
-                        "无法打开导出文件所在文件夹。请确认文件仍然存在，然后重试。",
-                        "Could not open the export folder. Check that the file still exists and try again.",
-                    ),
-                    &error,
-                );
-                log::error!(
-                    "Could not reveal export file: {}",
-                    error.technical_details(l)
-                );
-                ui.ctx().data_mut(|data| data.insert_temp(error_id, error));
-            },
+    let id = ui.id().with(("reveal-export", path));
+    let pending = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(id))
+        .unwrap_or(false);
+    let button = ui.add_enabled_ui(!pending, |ui| {
+        super::theme::secondary_action(ui, l.t("打开文件夹", "Open folder"))
+    });
+    if button.inner.clicked() {
+        #[cfg(target_os = "linux")]
+        {
+            let ctx = ui.ctx().clone();
+            let path = path.to_owned();
+            ctx.data_mut(|data| {
+                data.insert_temp(id, true);
+                data.remove::<UiError>(id);
+            });
+            let worker = std::thread::Builder::new()
+                .name("reveal-export".into())
+                .spawn(move || {
+                    finish_export_reveal(&ctx, id, super::file_location::reveal_file(&path));
+                    ctx.request_repaint();
+                });
+            if let Err(error) = worker {
+                finish_export_reveal(ui.ctx(), id, Err(error.into()));
+            }
         }
+        #[cfg(not(target_os = "linux"))]
+        finish_export_reveal(ui.ctx(), id, super::file_location::reveal_file(path));
     }
-    let error = ui.ctx().data(|data| data.get_temp::<UiError>(error_id));
+    let error = ui.ctx().data(|data| data.get_temp::<UiError>(id));
     if let Some(error) = error {
         error_card(ui, l, &error);
     }
+}
+
+fn finish_export_reveal(ctx: &egui::Context, id: egui::Id, result: anyhow::Result<()>) {
+    let error = result.err().map(|error| {
+        let error = UiError::from_anyhow(
+            super::state::UiText::new(
+                "无法打开导出文件所在文件夹。请确认文件仍然存在，然后重试。",
+                "Could not open the export folder. Check that the file still exists and try again.",
+            ),
+            &error,
+        );
+        error.log_diagnostics();
+        error
+    });
+    ctx.data_mut(|data| {
+        data.remove::<bool>(id);
+        if let Some(error) = error {
+            data.insert_temp(id, error);
+        } else {
+            data.remove::<UiError>(id);
+        }
+    });
 }
 
 /// Keep the saved location selectable in the result, and its action in the footer.

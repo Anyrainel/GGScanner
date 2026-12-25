@@ -708,15 +708,24 @@ fn opening_a_missing_export_reports_a_visible_error() {
             modifiers: Modifiers::NONE,
         },
     ]);
-    let clicked = draw(vec![Event::PointerButton {
+    let mut frame = draw(vec![Event::PointerButton {
         pos: button,
         button: PointerButton::Primary,
         pressed: false,
         modifiers: Modifiers::NONE,
     }]);
-    assert!(painted_text(&clicked.shapes)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !painted_text(&frame.shapes)
         .iter()
-        .any(|(text, _)| text.contains("Could not open the export folder")));
+        .any(|(text, _)| text.contains("Could not open the export folder"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "export error never appeared"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        frame = draw(vec![]);
+    }
 }
 
 #[test]
