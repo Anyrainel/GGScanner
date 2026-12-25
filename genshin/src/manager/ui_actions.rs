@@ -4,6 +4,7 @@
 //! by `GenshinGameController` via `CoordScaler`.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -21,6 +22,7 @@ use crate::scanner::common::fuzzy_match::fuzzy_match_map;
 use crate::scanner::common::game_controller::{panel_frames_similar, GenshinGameController};
 use crate::scanner::common::mappings::MappingManager;
 use crate::scanner::common::models::{GoodArtifact, GoodSubStat};
+use crate::scanner::common::ocr_factory::same_model;
 use crate::scanner::common::roll_solver::{self, OcrCandidate, SolverInput};
 use crate::scanner::common::stat_parser;
 
@@ -297,29 +299,39 @@ pub fn click_lock_button(ctrl: &mut GenshinGameController, y_shift: f64) -> Resu
 /// Open a specific character's detail screen from the main world.
 ///
 /// Press C to open the character screen, with retry and OCR verification.
-///
-/// Verifies by checking for element prefix ("X元素") and a known character name
-/// in the name region. This distinguishes the character screen from the system
-/// menu (which also shows CJK text like the Traveler's custom name).
 pub fn ensure_character_screen(
     ctrl: &mut GenshinGameController,
     ocr: &dyn ImageToText<RgbImage>,
     mappings: &MappingManager,
 ) -> Result<()> {
+    open_verified_roster(ctrl, mappings, |ctrl| {
+        ctrl.ocr_region(ocr, CHAR_NAME_RECT).unwrap_or_default()
+    })
+    .map(|_| ())
+}
+
+fn open_verified_roster(
+    ctrl: &mut GenshinGameController,
+    mappings: &MappingManager,
+    read_header: impl Fn(&GenshinGameController) -> String,
+) -> Result<String> {
     ctrl.focus_game_window();
     for attempt in 0..3 {
         ctrl.key_press(enigo::Key::Layout('c'));
         yas::utils::sleep(d_transition());
 
-        let name_text = ctrl.ocr_region(ocr, CHAR_NAME_RECT).unwrap_or_default();
-        if is_character_screen_name(&name_text, mappings) {
+        let name_text = read_header(ctrl);
+        if roster_character_key(&name_text, &mappings.character_name_map).is_some() {
             log_debug!(
                 "[ensure_character_screen] 已打开（第{}次尝试），名称='{}'",
                 "opened (attempt {}), name='{}'",
                 attempt,
                 name_text.trim()
             );
-            return Ok(());
+            return Ok(name_text);
+        }
+        if is_english_character_header(&name_text) {
+            bail!("The character screen is in English. Set the game text language to Simplified Chinese for Genshin Manager.");
         }
         log_debug!(
             "[ensure_character_screen] 第{}次尝试失败（OCR: '{}'），按Escape重试",
@@ -333,162 +345,175 @@ pub fn ensure_character_screen(
     bail!("Cannot open character screen after 3 attempts");
 }
 
-/// Check if OCR text from CHAR_NAME_RECT looks like a character screen name.
-/// Format: "X元素／角色名" (e.g., "风元素／法尔伽").
-/// Requires element prefix AND a known character name from mappings.
-fn is_character_screen_name(text: &str, mappings: &MappingManager) -> bool {
-    let text = text.trim();
-    // Must contain element indicator
-    if !text.contains("元素") {
-        return false;
-    }
-    // Check if any known character name appears in the text
-    for cn_name in mappings.character_name_map.keys() {
-        if text.contains(cn_name.as_str()) {
-            return true;
-        }
-    }
-    false
+fn is_english_character_header(text: &str) -> bool {
+    text.split_once(['/', '／']).is_some_and(|(element, name)| {
+        matches!(
+            element.trim(),
+            "Anemo" | "Geo" | "Electro" | "Dendro" | "Hydro" | "Pyro" | "Cryo"
+        ) && !name.trim().is_empty()
+    })
 }
 
-/// Presses C to open the character roster, then cycles through characters
-/// using the "next" button while OCR-ing the character name until the target
-/// is found.
+fn roster_character_key<'a>(text: &str, names: &'a HashMap<String, String>) -> Option<&'a str> {
+    let (element, name) = text.split_once("元素")?;
+    if !element.ends_with(['风', '岩', '雷', '草', '水', '火', '冰']) {
+        return None;
+    }
+    let name = name.trim_start_matches(|c: char| c.is_whitespace() || "/／丨|!！".contains(c));
+    let cleaned = name.trim_end_matches(|c: char| !c.is_alphanumeric());
+    names
+        .get(name.trim_end())
+        .or_else(|| names.get(cleaned))
+        .or_else(|| {
+            // The primary OCR repeatedly reads Eula's 菈 as 鼓 or 技.
+            if element.ends_with('冰') && matches!(cleaned, "优鼓" | "优技") {
+                names.get("优菈")
+            } else {
+                None
+            }
+        })
+        .map(String::as_str)
+}
+
+fn prefer_verified_roster_header(
+    primary: String,
+    names: &HashMap<String, String>,
+    read_secondary: impl FnOnce() -> String,
+) -> String {
+    if roster_character_key(&primary, names).is_none() && !is_english_character_header(&primary) {
+        let secondary = read_secondary();
+        if roster_character_key(&secondary, names).is_some()
+            || is_english_character_header(&secondary)
+        {
+            log_debug!(
+                "[character_roster] 二次 OCR 确认标题：{:?} → {:?}",
+                "[character_roster] secondary OCR confirmed header: {:?} -> {:?}",
+                primary.trim(),
+                secondary.trim()
+            );
+            return secondary;
+        }
+    }
+    primary
+}
+
+fn poll_roster_advance<'a>(
+    names: &'a HashMap<String, String>,
+    first: &str,
+    current: &str,
+    mut read_header: impl FnMut() -> Result<String>,
+) -> Result<Option<(String, &'a str)>> {
+    let mut last_header = String::new();
+    for _ in 0..12 {
+        last_header = read_header()?;
+        if let Some(key) = roster_character_key(&last_header, names) {
+            if key != current {
+                return Ok((key != first).then_some((last_header, key)));
+            }
+        }
+    }
+    bail!(
+        "Could not verify roster advancement from {current} after Next (last OCR: {last_header:?})"
+    );
+}
+
+/// Visit verified roster entries until the visitor stops or Next returns to the start.
+/// Returns false only after a verified wrap.
+pub(crate) fn walk_character_roster(
+    ctrl: &mut GenshinGameController,
+    mappings: &MappingManager,
+    ocr: &dyn ImageToText<RgbImage>,
+    secondary_ocr: &dyn ImageToText<RgbImage>,
+    mut visit: impl FnMut(&mut GenshinGameController, usize, &str) -> bool,
+) -> Result<bool> {
+    ctrl.return_to_main_ui(8);
+    yas::utils::sleep(d_action() * 5 / 8);
+    let names = &mappings.character_name_map;
+    let distinct_models = !same_model(ocr, secondary_ocr);
+    let read_header = |ctrl: &GenshinGameController| {
+        let (x, y, w, h) = CHAR_NAME_RECT;
+        let Ok(image) = ctrl.capture_region(x, y, w, h) else {
+            return String::new();
+        };
+        let primary = ocr.image_to_text(&image, false).unwrap_or_default();
+        if distinct_models {
+            prefer_verified_roster_header(primary, names, || {
+                secondary_ocr
+                    .image_to_text(&image, false)
+                    .unwrap_or_default()
+            })
+        } else {
+            primary
+        }
+    };
+    let mut header = open_verified_roster(ctrl, mappings, read_header)?;
+    let first = roster_character_key(&header, names).context("Unverified starting character")?;
+    let mut current = first;
+    let poll_ms = (d_scroll() / 4).clamp(75, 200);
+
+    for i in 0..150 {
+        if ctrl.check_rmb() {
+            bail!("{}", ctrl.cancel_token().reason().unwrap());
+        }
+        log_debug!(
+            "[character_roster] #{}: OCR='{}' ({})",
+            "[character_roster] #{}: OCR='{}' ({})",
+            i,
+            header.trim(),
+            current
+        );
+        if visit(ctrl, i, current) {
+            return Ok(true);
+        }
+        if ctrl.check_rmb() {
+            bail!("{}", ctrl.cancel_token().reason().unwrap());
+        }
+
+        // Re-clicking while the first transition is pending could skip a character.
+        ctrl.click_at(CHAR_NEXT_POS.0, CHAR_NEXT_POS.1);
+        yas::utils::sleep(150);
+        let next = poll_roster_advance(names, first, current, || {
+            yas::utils::sleep(poll_ms);
+            if ctrl.check_rmb() {
+                bail!("{}", ctrl.cancel_token().reason().unwrap());
+            }
+            Ok(read_header(ctrl))
+        })?;
+        match next {
+            Some(entry) => (header, current) = entry,
+            None => {
+                log_debug!(
+                    "[character_roster] 已返回起始角色 {}",
+                    "[character_roster] returned to starting character {}",
+                    first
+                );
+                return Ok(false);
+            },
+        }
+    }
+
+    bail!("Character roster did not return to {first} within 150 transitions");
+}
+
+/// Open the requested character, or return false only after traversing the roster.
 pub fn open_character_screen(
     ctrl: &mut GenshinGameController,
     char_key: &str,
     mappings: &MappingManager,
     ocr: &dyn ImageToText<RgbImage>,
-) -> Result<()> {
-    // Reverse-lookup: GOOD key -> Chinese name(s) for matching
-    let cn_names: Vec<String> = mappings
-        .character_name_map
-        .iter()
-        .filter(|(_, v)| v.as_str() == char_key)
-        .map(|(k, _)| k.clone())
-        .collect();
-
-    // Ensure we're in main world first, then open character screen.
-    ctrl.return_to_main_ui(8);
-    yas::utils::sleep(d_action() * 5 / 8);
-    ensure_character_screen(ctrl, ocr, mappings)?;
-
-    let max_chars = 150; // safety limit (must exceed account roster size)
-    let mut first_name: Option<String> = None;
-
-    for i in 0..max_chars {
-        if ctrl.check_rmb() {
-            bail!("{}", ctrl.cancel_token().reason().unwrap());
-        }
-
-        // OCR character name
-        let name_text = ctrl.ocr_region(ocr, CHAR_NAME_RECT)?;
-        let name_trimmed = name_text.trim().to_string();
-        log_debug!(
-            "[open_character_screen] #{}: OCR识别名称='{}'",
-            "#{}: OCR name='{}'",
-            i,
-            name_trimmed
-        );
-
-        // Check for full cycle (returned to first character).
-        // Use cleaned names (stripped of trailing garbage) for robust comparison.
-        if i > 0 {
-            if let Some(ref first) = first_name {
-                let cur_name = clean_char_name(&name_trimmed);
-                let first_char_name = clean_char_name(first);
-                log_debug!(
-                    "[open_character_screen] #{}: 当前='{}' vs 首个='{}'",
-                    "#{}: cur='{}' vs first='{}'",
-                    i,
-                    cur_name,
-                    first_char_name
-                );
-                if !cur_name.is_empty() && cur_name == first_char_name {
-                    bail!(
-                        "角色 {} 未找到（已遍历全部角色）/ \
-                         Character {} not found (cycled through all characters)",
-                        char_key,
-                        char_key
-                    );
-                }
-            }
-        }
-        if first_name.is_none() && !name_trimmed.is_empty() {
-            first_name = Some(name_trimmed.clone());
-        }
-
-        // Extract and clean the character name part (strip element prefix + trailing garbage)
-        let clean_name = clean_char_name(&name_trimmed);
-
-        // Match against GOOD key directly (OCR might return English name)
-        if name_trimmed.contains(char_key) {
+    secondary_ocr: &dyn ImageToText<RgbImage>,
+) -> Result<bool> {
+    walk_character_roster(ctrl, mappings, ocr, secondary_ocr, |_, i, key| {
+        if key == char_key {
             log_info!(
                 "[open_character_screen] 找到{}，位置{}",
                 "found {} at position {}",
                 char_key,
                 i
             );
-            return Ok(());
         }
-
-        // Match against Chinese name(s) — exact substring first, then fuzzy
-        let mut found = false;
-        for cn in &cn_names {
-            if name_trimmed.contains(cn.as_str()) {
-                log_info!(
-                    "[open_character_screen] 找到{}（中文: {}），位置{}",
-                    "found {} (cn: {}) at position {}",
-                    char_key,
-                    cn,
-                    i
-                );
-                return Ok(());
-            }
-            // Fuzzy match: allow 1 character difference for names >= 2 chars
-            if fuzzy_char_match(&clean_name, cn) {
-                log_info!(
-                    "[open_character_screen] 找到{}（中文: {}，模糊匹配'{}'），位置{}",
-                    "found {} (cn: {}, fuzzy match '{}') at position {}",
-                    char_key,
-                    cn,
-                    clean_name,
-                    i
-                );
-                found = true;
-                break;
-            }
-        }
-        if found {
-            return Ok(());
-        }
-
-        // Try reverse: OCR text -> GOOD key via mapping (try cleaned name too)
-        for try_name in &[&name_trimmed, &clean_name] {
-            if let Some(matched_key) = mappings.character_name_map.get(try_name.as_str()) {
-                if matched_key == char_key {
-                    log_info!(
-                        "[open_character_screen] 通过映射找到{}，位置{}",
-                        "found {} via mapping at position {}",
-                        char_key,
-                        i
-                    );
-                    return Ok(());
-                }
-            }
-        }
-
-        // Click next character
-        ctrl.click_at(CHAR_NEXT_POS.0, CHAR_NEXT_POS.1);
-        yas::utils::sleep(d_scroll());
-    }
-
-    bail!(
-        "角色 {} 未找到（达到最大遍历次数）/ \
-         Character {} not found (max iterations reached)",
-        char_key,
-        char_key
-    )
+        key == char_key
+    })
 }
 
 /// Click an artifact equipment slot on the character detail screen.
@@ -2599,67 +2624,80 @@ fn ocr_region_enhanced(
     Ok(text.trim().to_string())
 }
 
-/// Extract the character name from an OCR'd name region.
-/// The format is "X元素 / 角色名" (e.g., "水元素 / 芙宁娜").
-/// Returns just the character name part, or the full text if no separator found.
-fn extract_char_name(text: &str) -> String {
-    let trimmed = text.trim();
-    // Try splitting on various separators OCR produces between element and name:
-    // "/" (ASCII), "／" (fullwidth), "丨" (CJK vertical U+4E28), "|", "1"
-    for sep in &['/', '／', '丨', '|'] {
-        if let Some(pos) = trimmed.rfind(*sep) {
-            let after = &trimmed[pos + sep.len_utf8()..].trim();
-            if !after.is_empty() {
-                return after.to_string();
-            }
-        }
-    }
-    // Also try splitting on "元素" directly — the name follows the element type
-    if let Some(pos) = trimmed.rfind("元素") {
-        let after = &trimmed[pos + "元素".len()..].trim();
-        if !after.is_empty() {
-            return after.to_string();
-        }
-    }
-    trimmed.to_string()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Clean a character name: extract the name part and strip trailing
-/// OCR garbage (dots, punctuation, etc.).
-fn clean_char_name(text: &str) -> String {
-    let name = extract_char_name(text);
-    // Strip trailing non-CJK characters (dots, punctuation, spaces, etc.)
-    let chars: Vec<char> = name.chars().collect();
-    let mut end = chars.len();
-    while end > 0 {
-        let c = chars[end - 1];
-        // Keep CJK unified ideographs, common CJK ranges
-        if c >= '\u{4e00}' && c <= '\u{9fff}' {
-            break;
-        }
-        // Also keep katakana/hiragana for Japanese-origin names
-        if c >= '\u{3040}' && c <= '\u{30ff}' {
-            break;
-        }
-        end -= 1;
+    #[test]
+    fn roster_waits_through_stale_and_noisy_reads_before_recognizing_a_wrap() {
+        let names = HashMap::from([
+            ("夏沃蕾".into(), "Chevreuse".into()),
+            ("丝柯克".into(), "Skirk".into()),
+        ]);
+        let first = roster_character_key("火元素/夏沃蕾··", &names).unwrap();
+        let mut headers = [
+            "火元素／夏沃蕾·",
+            "",
+            "冰元素/丝柯",
+            "冰元素/丝柯克·",
+            "、火元素/夏沃蕾·“··",
+        ]
+        .into_iter();
+        let mut read = || Ok(headers.next().unwrap().to_owned());
+        let (_, second) = poll_roster_advance(&names, first, first, &mut read)
+            .unwrap()
+            .unwrap();
+        assert_eq!(second, "Skirk");
+        assert!(poll_roster_advance(&names, first, second, read)
+            .unwrap()
+            .is_none());
     }
-    chars[..end].iter().collect()
-}
 
-/// Fuzzy match two character names: returns true if they differ by at most
-/// 1 character and are at least 2 characters long.
-/// Uses character-level comparison on the Unicode chars.
-fn fuzzy_char_match(ocr_name: &str, expected: &str) -> bool {
-    let ocr_chars: Vec<char> = ocr_name.chars().collect();
-    let exp_chars: Vec<char> = expected.chars().collect();
-    // Must be same length and at least 2 characters
-    if ocr_chars.len() != exp_chars.len() || ocr_chars.len() < 2 {
-        return false;
+    #[test]
+    fn roster_stalls_when_next_never_produces_a_different_verified_character() {
+        let names = HashMap::from([("melty".into(), "Traveler".into())]);
+        let current = roster_character_key("风元素／melty·", &names).unwrap();
+        let mut headers = ["风元素/melty", "", "角色界面", "风元素/melty·"]
+            .into_iter()
+            .cycle();
+        let error = poll_roster_advance(&names, current, current, || {
+            Ok(headers.next().unwrap().to_owned())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("advancement from Traveler"));
     }
-    let diffs = ocr_chars
-        .iter()
-        .zip(exp_chars.iter())
-        .filter(|(a, b)| a != b)
-        .count();
-    diffs <= 1
+
+    #[test]
+    fn roster_accepts_observed_eula_misreads_only_in_cryo_headers() {
+        let names = HashMap::from([("优菈".into(), "Eula".into())]);
+        let (_, key) =
+            poll_roster_advance(&names, "Zibai", "Shenhe", || Ok("“冰元素/优鼓“·．·".into()))
+                .unwrap()
+                .unwrap();
+        assert_eq!(key, "Eula");
+        assert_eq!(roster_character_key("冰元素/优技··", &names), Some("Eula"));
+        assert_eq!(roster_character_key("火元素/优鼓··", &names), None);
+        assert_eq!(roster_character_key("冰元素/优··", &names), None);
+    }
+
+    #[test]
+    fn secondary_ocr_can_resolve_a_truncated_header_without_guessing() {
+        let names = HashMap::from([("优菈".into(), "Eula".into())]);
+        let truncated = "冰元素/优";
+        let verified = "冰元素/优菈";
+        let header = prefer_verified_roster_header(truncated.into(), &names, || verified.into());
+        assert_eq!(roster_character_key(&header, &names), Some("Eula"));
+        let header = prefer_verified_roster_header(truncated.into(), &names, String::new);
+        assert_eq!(roster_character_key(&header, &names), None);
+        let header =
+            prefer_verified_roster_header(verified.into(), &names, || panic!("already verified"));
+        assert_eq!(header, verified);
+    }
+
+    #[test]
+    fn detects_english_character_headers() {
+        assert!(is_english_character_header("Electro/ Varesa -·"));
+        assert!(!is_english_character_header("雷元素/瓦雷莎"));
+        assert!(!is_english_character_header("Electro/"));
+    }
 }
