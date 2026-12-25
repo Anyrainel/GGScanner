@@ -259,6 +259,57 @@ fn loopback_jobs_keep_status_responsive_cancel_safely_and_deduplicate_results() 
 }
 
 #[test]
+fn batch_route_dispatches_jobs_and_rejects_invalid_sequences() {
+    let server = tiny_http::Server::http(("127.0.0.1", 0)).unwrap();
+    let address = server.server_addr().to_string();
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runs = calls.clone();
+    let thread = std::thread::spawn(move || {
+        serve(
+            server,
+            stop,
+            Arc::new(Mutex::new(JobState::default())),
+            false,
+            move |job, _| {
+                let good_tools_app::hsr_server::Job::Batch(request) = job else {
+                    panic!("expected batch job");
+                };
+                assert_eq!(request.count, 3);
+                assert_eq!(request.actions.len(), 3);
+                assert_eq!(request.actions[0].uid, 1);
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"kind":"batch", "verifiedDiscard":1}))
+            },
+            || json!({"steps":[]}),
+        )
+        .unwrap()
+    });
+    let origin = "http://localhost:5173";
+    let valid = r#"{"count":3,"actions":[
+        {"uid":1,"action":"skip","equipped":true,"set_id":"110","slot":"Body","level":15,"mainstat":"CRIT Rate","location":"8010"},
+        {"uid":2,"action":"discard","set_id":"329","slot":"Link Rope","level":15,"mainstat":"ATK","location":""},
+        {"uid":3,"action":"lock","set_id":"118","slot":"Body","level":15,"mainstat":"ATK","location":""}
+    ]}"#;
+    // Invalid: uid outside count.
+    assert_eq!(request(&address, "POST", "/batch", r#"{"count":1,"actions":[{"uid":2,"action":"lock"}]}"#, origin).0, 400);
+    // Invalid: duplicate uid.
+    assert_eq!(request(&address, "POST", "/batch", r#"{"count":2,"actions":[{"uid":1,"action":"lock"},{"uid":1,"action":"lock"}]}"#, origin).0, 400);
+    // Valid: accepted and dispatched as a batch job.
+    let (code, accepted) = request(&address, "POST", "/batch", valid, origin);
+    assert_eq!(code, 202, "{accepted}");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while request(&address, "GET", "/status", "", origin).1["phase"] != "completed" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    cancel.cancel(StopReason::UserAbort);
+    thread.join().unwrap();
+}
+
+#[test]
 fn origins_are_exact_and_game_specific() {
     for origin in [
         "https://hsr.ggartifact.com",
