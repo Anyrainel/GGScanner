@@ -678,12 +678,19 @@ pub fn show_status(
 // The worker currently reports plain-text errors. Match only the identity
 // diagnostic, leaving unrelated startup errors and timeouts alone.
 pub(super) fn unverified_uid_hint(error: &str) -> Option<UiText> {
-    error.starts_with("The Genshin login UID could not be verified.").then(|| {
-        UiText::new(
-            "无法验证原神登录 UID，本次抓包未导出。请检查 GGScanner 更新，或改用 OCR 扫描并在手动导入时核对账号。",
-            "GGScanner couldn't verify the Genshin login UID. No capture was exported. Check for updates or use OCR and confirm the account when importing manually.",
-        )
-    })
+    if !error.starts_with("The Genshin login UID could not be verified.") {
+        return None;
+    }
+    if error.contains("server rejected this login") {
+        return Some(UiText::new(
+            "游戏服务器拒绝了本次登录，因此无法验证原神登录 UID，本次抓包未导出。请在开始抓包后重新登录；若仍失败，请复制完整错误。",
+            "The game server rejected this login, so GGScanner couldn't verify the Genshin login UID. No capture was exported. Log in again after starting capture; if this persists, copy the full error.",
+        ));
+    }
+    Some(UiText::new(
+        "无法验证原神登录 UID，本次抓包未导出。请检查 GGScanner 更新，或改用 OCR 扫描并在手动导入时核对账号。",
+        "GGScanner couldn't verify the Genshin login UID. No capture was exported. Check for updates or use OCR and confirm the account when importing manually.",
+    ))
 }
 
 /// Drive phase transitions based on shared capture state.
@@ -939,6 +946,17 @@ mod feedback_tests {
                 assert!(hint.contains("UID") && hint.contains("OCR"));
                 assert_eq!(error.technical_details(lang), details);
             }
+        }
+    }
+
+    #[test]
+    fn rejected_login_asks_for_another_attempt_without_sending_user_to_ocr() {
+        let details = "The Genshin login UID could not be verified. The server rejected this login; log in again. Login layout: retcode=2007;keyId=4;gameUid=present;seedFields=477;accepted=false";
+        for lang in [Lang::En, Lang::Zh] {
+            let hint = unverified_uid_hint(details).unwrap();
+            let hint = hint.text(lang);
+            assert!(hint.contains("rejected this login") || hint.contains("拒绝"));
+            assert!(!hint.contains("OCR"));
         }
     }
 

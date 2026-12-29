@@ -42,6 +42,13 @@ identifier, authentication token, seed or key is exported as identity. The
 source and capture-validation evidence are recorded in `docs/GENSHIN_EXPORT.md`
 and `docs/CAPTURE_UPSTREAM_AUDIT.md`.
 
+Login responses are parsed once for both identity and diagnostics. The
+diagnostic layout reports only sanitized field numbers and status values
+(`retcode`, key ID, game-UID presence, RSA-seed field numbers and acceptance);
+it never reports the UID, account identifier, seed or key. It helps separate a
+server-rejected login from a response that decrypts but uses a layout not yet
+reviewed. Diagnostic probing does not broaden identity acceptance.
+
 Both KCP directions share one active conversation. Incoming explicit
 establishment controls select it; delayed data and controls from retired
 conversations cannot replace or clear it. Retired IDs stay blocked for the

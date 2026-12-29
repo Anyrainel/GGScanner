@@ -294,6 +294,23 @@ and 7.2 token schemas with strict per-schema field/type/uniqueness checks and
 rejects ambiguous payloads that match multiple schemas. Private login dumps
 remain outside source control.
 
+## Bilibili dispatch key and login diagnostics — 2026-12-28
+
+The Bilibili channel dispatch key (`2701`, a 4096-byte key) was added to the
+bundled Genshin key table from [PR #14](https://github.com/Anyrainel/GGScanner/pull/14)
+and [PR #17](https://github.com/Anyrainel/GGScanner/pull/17). Both contributors
+provided the same key value. The bundled key check treats local historical keys
+as additive, so the new channel key does not require an upstream mirror match.
+
+The login diagnostics from PR #17 were rebased onto the reviewed 7.3 and 7.2
+schemas rather than replacing them. Identity and diagnostics share one parsed
+login response and the same acceptance rules. Diagnostics report only the
+rejection class and sanitized `loginLayout` field metadata, separating a
+server-rejected login from a readable response with an unreviewed layout. The
+diagnostic probe does not accept additional layouts. Tests cover 7.3 and 7.2
+acceptance, rejected logins, channel-style key/seed layouts and non-token
+payloads. No live game login was performed during this review.
+
 ## Genshin 7.3 inventory and export review — 2026-12-25
 
 [Irminsul 0.2.4](https://github.com/konkers/irminsul/blob/v0.2.4/Cargo.toml)
