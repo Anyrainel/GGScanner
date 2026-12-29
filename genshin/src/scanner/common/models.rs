@@ -89,7 +89,7 @@ pub struct GoodSubStat {
 ///
 /// Only populate these fields from a validated source for the same account as
 /// the exported inventory. Packet capture verifies the login UID; OCR exports
-/// leave identity absent. Nickname is optional and currently not populated.
+/// leave identity absent. Nickname is optional and scoped to the verified login.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoodMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]

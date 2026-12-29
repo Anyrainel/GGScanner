@@ -529,6 +529,11 @@ impl CaptureMonitor {
                 continue;
             }
 
+            if self.player_data.receive_player_data(&command.proto_data) {
+                data_changed = true;
+                continue;
+            }
+
             // A small roster may also carry nested equipped items. Recognize
             // the roster first so it never stands in for the whole backpack.
             let roster = reviewed_roster(&command);
@@ -2448,6 +2453,57 @@ mod tests {
         assert_eq!(normal.metadata.unwrap().uid.as_deref(), Some("800000001"));
     }
 
+    fn player_notify(name: &[u8], keys: &[u64]) -> Vec<u8> {
+        let mut body = Vec::new();
+        push_varint_field(13, 1_790_000_000_000, &mut body);
+        push_message_field(8, name, &mut body);
+        for &key in keys {
+            let mut prop = Vec::new();
+            push_varint_field(1, key, &mut prop);
+            push_varint_field(2, 10, &mut prop);
+            let mut entry = Vec::new();
+            push_varint_field(1, key, &mut entry);
+            push_message_field(2, &prop, &mut entry);
+            push_message_field(6, &entry, &mut body);
+        }
+        body
+    }
+
+    #[test]
+    fn nickname_requires_verified_incoming_player_data_and_resets_on_relogin() {
+        let (mut monitor, latest) = identity_test_monitor();
+        let notify = player_notify("旅行者".as_bytes(), &[10013, 10014, 10016]);
+        let command = |body: &[u8], direction| {
+            GameCommand::try_new(identity_command_frame(body), direction).unwrap()
+        };
+        monitor.process_commands(vec![command(&notify, PacketDirection::Received)]);
+        identity_begin_login(&mut monitor, 11, 800_000_001);
+        let mut ambiguous = notify.clone();
+        push_message_field(8, b"Another", &mut ambiguous);
+        for invalid in [
+            ambiguous,
+            player_notify(b"Other", &[10013, 10014, 10015]),
+            player_notify(b"\xff", &[10013, 10014, 10016]),
+            player_notify(b"a\nb", &[10013, 10014, 10016]),
+        ] {
+            assert!(super::super::player_nickname::read(&invalid).is_none());
+        }
+        monitor.process_commands(vec![command(&notify, PacketDirection::Sent)]);
+        identity_publish_inventory(&mut monitor, 11, 1000);
+        let metadata = || {
+            let (status, snapshot) = crate::continuous::ContinuousCapture::response(Some(&latest));
+            assert_eq!(status, 200);
+            snapshot["data"]["metadata"].clone()
+        };
+        assert!(metadata().get("nickname").is_none());
+        monitor.process_commands(vec![command(&notify, PacketDirection::Received)]);
+        assert_eq!(metadata()["nickname"], "旅行者");
+        identity_begin_login(&mut monitor, 12, 800_000_002);
+        identity_publish_inventory(&mut monitor, 12, 2000);
+        assert_eq!(metadata()["uid"], "800000002");
+        assert!(metadata().get("nickname").is_none());
+    }
+
     #[tokio::test]
     async fn one_time_packet_capture_exports_the_verified_login_uid() {
         let (mut monitor, _) = identity_test_monitor();
@@ -2455,6 +2511,11 @@ mod tests {
         monitor.targets.include_achievements = false;
         identity_begin_login(&mut monitor, 11, 800_000_001);
         assert!(!monitor.state.lock().unwrap().complete);
+        monitor.process_commands(vec![GameCommand::try_new(
+            identity_command_frame(&player_notify(b"Player", &[10013, 10014, 10016])),
+            PacketDirection::Received,
+        )
+        .unwrap()]);
         identity_publish_inventory(&mut monitor, 11, 1000);
         assert!(monitor.state.lock().unwrap().complete);
         let (_sender, receiver) = mpsc::unbounded_channel();
@@ -2464,7 +2525,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(export.metadata.unwrap().uid.as_deref(), Some("800000001"));
+        let metadata = export.metadata.unwrap();
+        assert_eq!(metadata.uid.as_deref(), Some("800000001"));
+        assert_eq!(metadata.nickname.as_deref(), Some("Player"));
         assert_eq!(export.characters.unwrap().len(), 4);
     }
 

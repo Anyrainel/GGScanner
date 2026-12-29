@@ -72,6 +72,7 @@ const MIN_ARTIFACT_RARITY: u32 = 4;
 pub struct PlayerData {
     data_cache: DataCache,
     uid: Option<u32>,
+    nickname: Option<String>,
     characters: Vec<AvatarInfo>,
     items: Vec<Item>,
     completed_achievement_ids: Vec<u32>,
@@ -83,6 +84,7 @@ impl PlayerData {
         Self {
             data_cache,
             uid: None,
+            nickname: None,
             characters: Vec::new(),
             items: Vec::new(),
             completed_achievement_ids: Vec::new(),
@@ -92,7 +94,7 @@ impl PlayerData {
 
     /// Clear data accumulated by the previous capture session.
     pub fn begin_capture(&mut self) {
-        self.uid = None;
+        self.set_uid(None);
         self.characters.clear();
         self.items.clear();
         self.completed_achievement_ids.clear();
@@ -102,6 +104,15 @@ impl PlayerData {
     /// Identity must come from the same login response as this inventory.
     pub fn set_uid(&mut self, uid: Option<u32>) {
         self.uid = uid;
+        self.nickname = None;
+    }
+
+    pub(super) fn receive_player_data(&mut self, data: &[u8]) -> bool {
+        if self.uid.is_none() || self.nickname.is_some() {
+            return false;
+        }
+        self.nickname = super::player_nickname::read(data);
+        self.nickname.is_some()
     }
 
     pub fn uid(&self) -> Option<u32> {
@@ -237,7 +248,7 @@ impl PlayerData {
             source: "yas-GOODScanner".to_string(),
             metadata: self.uid.map(|uid| GoodMetadata {
                 uid: Some(uid.to_string()),
-                nickname: None,
+                nickname: self.nickname.clone(),
             }),
             characters,
             weapons,

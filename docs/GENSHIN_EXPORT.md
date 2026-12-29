@@ -38,8 +38,10 @@ roster, weapons and artifacts, then adds achievements when available.
 Packet headers and bodies are decoded separately. In particular, the legacy
 `PacketHead.user_id` schema field is not an identity source; current retained
 Genshin headers do not contain it. No UID is inferred from other integers, item
-GUIDs, or custom character names. Nickname capture remains optional and is not
-currently populated. OCR exports continue to omit identity.
+GUIDs, or custom character names. After UID verification, both export paths
+accept an optional nickname from incoming PlayerDataNotify with a server clock
+and a matching player property map. Missing or unfamiliar layouts leave the
+nickname absent. A nickname never selects an account. OCR omits identity.
 
 Identity belongs to the active incoming KCP conversation. A login request,
 disconnect, or newly verified token response clears both identity and inventory;
@@ -55,7 +57,8 @@ alone cannot complete capture or produce an anonymous public packet export.
 
 Consumers continue to accept existing GOOD and OCR exports with no metadata.
 Automatic website sync routes UID-bearing data to the matching account,
-creating one when necessary; data without a UID routes to Default. The currently
+binding an unbound Default if no match exists, then creating a profile only
+when neither exists. Data without a UID routes to Default. The currently
 viewed profile does not select the destination. Manual imports can offer an
 explicit account-binding review. This fallback is an import rule, not permission
 for GGScanner packet capture to omit its UID.

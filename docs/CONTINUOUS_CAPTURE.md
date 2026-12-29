@@ -121,7 +121,8 @@ Genshin capture provides `metadata.uid` from its verified incoming login
 response. It clears identity together with inventory on a new login, including
 reconnects to the same UID, and waits for identity plus the initial inventory
 before publishing. Unsupported login identity layouts report a capture error.
-No player nickname is currently exported. No UID is guessed from
+An optional player nickname from the same login can arrive after the inventory
+and trigger another revision. It is cleared on login reset. No UID is guessed from
 arbitrary scalar fields or character names. See `GENSHIN_EXPORT.md` for the
 reviewed protocol layout and validation boundary.
 
