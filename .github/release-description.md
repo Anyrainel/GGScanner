@@ -2,11 +2,11 @@
 
 支持《原神》和《崩坏：星穹铁道》的账号数据导出与装备管理。
 
-### 原神 7.3 抓包修复
+### 原神账号识别
 
-- 修复登录时无法验证游戏 UID，导致单次导出和持续同步中断的问题。
-- 支持角色、武器和圣遗物分批到达，修复数量较少时一直等待的问题。
-- 修复更新游戏数据时可能导致抓包启动失败的问题。导出成就时，请在登录后打开游戏内的成就页面。
+- 单次抓包导出和持续同步可携带游戏昵称。未识别到昵称时，仍可通过 UID 同步。
+- 分享导出文件前，请检查其中的 UID 和昵称。
+- 改进了登录失败时的提示。导出成就时，请在登录后打开游戏内的成就页面。
 
 | 下载版本 | 功能 |
 | --- | --- |
@@ -21,11 +21,11 @@
 
 Export your account data and manage your gear in Genshin Impact and Honkai: Star Rail.
 
-### Genshin Impact 7.3 capture fixes
+### Genshin Impact account identification
 
-- Fixed a login UID verification failure that interrupted one-time exports and continuous sync.
-- Fixed capture getting stuck when characters, weapons, or artifacts arrived in small batches.
-- Fixed a startup failure during game data refresh. To include achievements, open Achievements in the game after logging in.
+- One-time capture exports and continuous sync can include your in-game nickname. Sync still uses your UID if the nickname is unavailable.
+- Check your UID and nickname before sharing an export.
+- Improved login error messages. To include achievements, open Achievements in the game after logging in.
 
 | Download | Features |
 | --- | --- |
