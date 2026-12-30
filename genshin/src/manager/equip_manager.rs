@@ -57,6 +57,7 @@ impl EquipManager {
     ) -> Vec<InstructionResult> {
         // Reads character names, where only the character engine handles 魈.
         let ocr = self.pools.character().v4().get();
+        let secondary_ocr = self.pools.character().v5().get();
 
         let scaler = ctrl.scaler.clone();
         let mut results: HashMap<String, InstructionResult> = HashMap::new();
@@ -104,7 +105,13 @@ impl EquipManager {
                 report(results.len(), &target.result_id);
                 continue;
             }
-            let result = self.do_unequip(ctrl, target, &target.artifact.location, &ocr);
+            let result = self.do_unequip(
+                ctrl,
+                target,
+                &target.artifact.location,
+                &ocr,
+                &secondary_ocr,
+            );
             results.insert(target.result_id.clone(), result);
             report(results.len(), &target.result_id);
         }
@@ -115,6 +122,7 @@ impl EquipManager {
                 ctrl,
                 &char_groups,
                 &ocr,
+                &secondary_ocr,
                 &scaler,
                 &mut results,
                 progress_fn,
@@ -149,6 +157,7 @@ impl EquipManager {
         ctrl: &mut GenshinGameController,
         char_groups: &HashMap<&str, Vec<&EquipTarget>>,
         ocr: &dyn yas::ocr::ImageToText<image::RgbImage>,
+        secondary_ocr: &dyn ImageToText<RgbImage>,
         scaler: &CoordScaler,
         results: &mut HashMap<String, InstructionResult>,
         progress_fn: Option<&crate::scanner::common::progress::ProgressFn<'_>>,
@@ -159,186 +168,82 @@ impl EquipManager {
                 pf(completed, total, id, "装备变更 / Equip changes");
             }
         };
-        // Open character screen (same logic as ensure_character_screen used by tests)
-        ctrl.return_to_main_ui(8);
-        yas::utils::sleep(d_action() * 5 / 8);
-
-        if let Err(e) = ui_actions::ensure_character_screen(ctrl, ocr, &self.mappings) {
-            log_warn!(
-                "[equip_roster] 无法打开角色界面: {}",
-                "[equip_roster] cannot open character screen: {}",
-                e
-            );
-            for targets in char_groups.values() {
-                for target in targets {
-                    results.insert(
-                        target.result_id.clone(),
-                        InstructionResult::failure(
-                            target.result_id.clone(),
-                            InstructionStatus::UiError,
-                            "无法打开角色界面，因此未能装备圣遗物。请返回游戏主界面后重试。",
-                            "The character screen could not be opened, so the artifact was not equipped. Return to the main game screen and retry.",
-                            Some(&e),
-                        ),
-                    );
-                }
-            }
-            return;
-        }
-
-        let max_chars = 150;
-        let mut first_name: Option<String> = None;
         let mut remaining_chars = char_groups.len();
-
-        for i in 0..max_chars {
-            if ctrl.check_rmb() || remaining_chars == 0 {
-                break;
-            }
-
-            // OCR character name
-            let name_text = ctrl.ocr_region(ocr, CHAR_NAME_RECT).unwrap_or_default();
-            let name_trimmed = name_text.trim().to_string();
-            log_debug!(
-                "[equip_roster] #{}: OCR识别='{}'",
-                "[equip_roster] #{}: OCR='{}'",
-                i,
-                name_trimmed
-            );
-
-            if self.dump_images {
-                if let Ok(image) = ctrl.capture_game() {
-                    let ctx = DumpCtx::new("debug_images", "manager_equip", i, "");
-                    ctx.dump_full(&image);
-                    ctx.dump_region("char_name", &image, CHAR_NAME_RECT, scaler);
-                }
-            }
-
-            // Check for full cycle
-            if i > 0 {
-                if let Some(ref first) = first_name {
-                    let cur_name = clean_char_name(&name_trimmed);
-                    let first_char_name = clean_char_name(first);
-                    if !cur_name.is_empty() && cur_name == first_char_name {
-                        log_debug!(
-                            "[equip_roster] 已遍历全部角色",
-                            "[equip_roster] all characters visited (cycled)"
-                        );
-                        break;
+        let traversal = ui_actions::walk_character_roster(
+            ctrl,
+            &self.mappings,
+            ocr,
+            secondary_ocr,
+            |ctrl, i, key| {
+                if self.dump_images {
+                    if let Ok(image) = ctrl.capture_game() {
+                        let ctx = DumpCtx::new("debug_images", "manager_equip", i, "");
+                        ctx.dump_full(&image);
+                        ctx.dump_region("char_name", &image, CHAR_NAME_RECT, scaler);
                     }
                 }
-            }
-            if first_name.is_none() && !name_trimmed.is_empty() {
-                first_name = Some(name_trimmed.clone());
-            }
 
-            // Try to match this character against any remaining char_groups
-            let clean_name = clean_char_name(&name_trimmed);
-            let matched_key =
-                self.match_character_name(&name_trimmed, &clean_name, char_groups, results);
-
-            if let Some(char_key) = matched_key {
-                log_debug!(
-                    "[equip_roster] 在位置{}找到{}",
-                    "[equip_roster] found {} at position {}",
-                    i,
-                    char_key
-                );
-
-                if let Some(targets) = char_groups.get(char_key.as_str()) {
+                if let Some(targets) = char_groups.get(key) {
+                    log_debug!(
+                        "[equip_roster] 在位置{}找到{}",
+                        "[equip_roster] at position {}, found {}",
+                        i,
+                        key
+                    );
                     let slot_targets: Vec<&EquipTarget> = targets
                         .iter()
                         .filter(|t| !results.contains_key(&t.result_id))
                         .copied()
                         .collect();
-
                     if !slot_targets.is_empty() {
                         self.equip_character_slots(ctrl, &slot_targets, ocr, scaler, results);
                         remaining_chars -= 1;
-                        report(results.len(), &char_key);
+                        report(results.len(), key);
                     }
                 }
+                remaining_chars == 0
+            },
+        );
 
-                // After processing, we're back on the character screen.
-                // We need to navigate back to the character roster first.
-                // Press Escape to leave any sub-screen and get back to character detail.
-                // The character detail should still show the same character.
+        let (status, zh, en, source) = match &traversal {
+            Ok(true) => {
+                report(results.len(), "");
+                return;
             }
+            Ok(false) => (
+                InstructionStatus::NotFound,
+                "未能在角色列表中找到目标角色。请确认目标角色名称和当前账号。",
+                "The target character was not found in the character list. Check the target character name and the current account.",
+                None,
+            ),
+            Err(_) if ctrl.cancel_token().reason() == Some(yas::cancel::StopReason::UserAbort) => (
+                InstructionStatus::Aborted,
+                "用户已停止此装备操作。",
+                "This equip operation was stopped by the user.",
+                None,
+            ),
+            Err(e) => (
+                InstructionStatus::UiError,
+                "无法完成角色列表导航，因此未能装备圣遗物。",
+                "Character roster navigation failed, so the artifact was not equipped.",
+                Some(e),
+            ),
+        };
 
-            // Click next character
-            ctrl.click_at(CHAR_NEXT_POS.0, CHAR_NEXT_POS.1);
-            yas::utils::sleep(250);
-        }
-
-        // Mark any remaining targets as not found
         for targets in char_groups.values() {
             for target in targets {
-                if !results.contains_key(&target.result_id) {
-                    results.insert(
+                results.entry(target.result_id.clone()).or_insert_with(|| {
+                    InstructionResult::failure(
                         target.result_id.clone(),
-                        InstructionResult::failure(
-                            target.result_id.clone(),
-                            InstructionStatus::NotFound,
-                            "未能在角色列表中找到目标角色。请确认目标角色名称和当前账号。",
-                            "The target character was not found in the character list. Check the target character name and the current account.",
-                            None,
-                        ),
-                    );
-                }
+                        status.clone(),
+                        zh,
+                        en,
+                        source,
+                    )
+                });
             }
         }
         report(results.len(), "");
-    }
-
-    /// Try to match the OCR'd character name against any of the target character keys.
-    fn match_character_name(
-        &self,
-        name_trimmed: &str,
-        clean_name: &str,
-        char_groups: &HashMap<&str, Vec<&EquipTarget>>,
-        results: &HashMap<String, InstructionResult>,
-    ) -> Option<String> {
-        for &char_key in char_groups.keys() {
-            // Skip characters that are already fully processed
-            let has_remaining = char_groups[char_key]
-                .iter()
-                .any(|t| !results.contains_key(&t.result_id));
-            if !has_remaining {
-                continue;
-            }
-
-            // Direct GOOD key match
-            if name_trimmed.contains(char_key) {
-                return Some(char_key.to_string());
-            }
-
-            // Chinese name match
-            let cn_names: Vec<String> = self
-                .mappings
-                .character_name_map
-                .iter()
-                .filter(|(_, v)| v.as_str() == char_key)
-                .map(|(k, _)| k.clone())
-                .collect();
-
-            for cn in &cn_names {
-                if name_trimmed.contains(cn.as_str()) {
-                    return Some(char_key.to_string());
-                }
-                if fuzzy_char_match(clean_name, cn) {
-                    return Some(char_key.to_string());
-                }
-            }
-
-            // Reverse mapping lookup
-            for try_name in &[name_trimmed, clean_name] {
-                if let Some(matched_key) = self.mappings.character_name_map.get(*try_name) {
-                    if matched_key.as_str() == char_key {
-                        return Some(char_key.to_string());
-                    }
-                }
-            }
-        }
-        None
     }
 
     /// Process all equip targets for one character, using smart set-based slot ordering.
@@ -620,21 +525,43 @@ impl EquipManager {
         target: &EquipTarget,
         current_owner: &str,
         ocr: &dyn ImageToText<RgbImage>,
+        secondary_ocr: &dyn ImageToText<RgbImage>,
     ) -> InstructionResult {
-        if let Err(e) = ui_actions::open_character_screen(ctrl, current_owner, &self.mappings, ocr)
-        {
-            log_warn!(
-                "[equip_manager] 打开角色界面失败: {}",
-                "[equip_manager] open character screen failed: {}",
-                e
-            );
-            return InstructionResult::failure(
-                target.result_id.clone(),
-                InstructionStatus::UiError,
-                "无法打开当前装备者的角色界面，因此未能卸下圣遗物。",
-                "The current owner's character screen could not be opened, so the artifact was not unequipped.",
-                Some(&e),
-            );
+        match ui_actions::open_character_screen(
+            ctrl,
+            current_owner,
+            &self.mappings,
+            ocr,
+            secondary_ocr,
+        ) {
+            Ok(true) => {},
+            Ok(false) => {
+                return InstructionResult::failure(
+                    target.result_id.clone(),
+                    InstructionStatus::NotFound,
+                    "未能在角色列表中找到当前装备者。",
+                    "The current owner was not found in the character list.",
+                    None,
+                )
+            },
+            Err(_) if ctrl.cancel_token().reason() == Some(yas::cancel::StopReason::UserAbort) => {
+                return InstructionResult::failure(
+                    target.result_id.clone(),
+                    InstructionStatus::Aborted,
+                    "用户已停止此装备操作。",
+                    "This equip operation was stopped by the user.",
+                    None,
+                );
+            },
+            Err(e) => {
+                return InstructionResult::failure(
+                    target.result_id.clone(),
+                    InstructionStatus::UiError,
+                    "无法导航到当前装备者，因此未能卸下圣遗物。",
+                    "Character roster navigation failed, so the artifact was not unequipped.",
+                    Some(&e),
+                )
+            },
         }
 
         if let Err(e) = ui_actions::click_equipment_slot(ctrl, &target.artifact.slot_key) {
@@ -721,55 +648,4 @@ fn analyze_set_composition(targets: &[&EquipTarget]) -> (Vec<usize>, Vec<String>
         .collect();
 
     (flex_indices, main_sets)
-}
-
-// Re-export helper functions from ui_actions module scope
-fn clean_char_name(text: &str) -> String {
-    let name = extract_char_name(text);
-    let chars: Vec<char> = name.chars().collect();
-    let mut end = chars.len();
-    while end > 0 {
-        let c = chars[end - 1];
-        if c >= '\u{4e00}' && c <= '\u{9fff}' {
-            break;
-        }
-        if c >= '\u{3040}' && c <= '\u{30ff}' {
-            break;
-        }
-        end -= 1;
-    }
-    chars[..end].iter().collect()
-}
-
-fn extract_char_name(text: &str) -> String {
-    let trimmed = text.trim();
-    for sep in &['/', '／', '丨', '|'] {
-        if let Some(pos) = trimmed.rfind(*sep) {
-            let after = &trimmed[pos + sep.len_utf8()..].trim();
-            if !after.is_empty() {
-                return after.to_string();
-            }
-        }
-    }
-    if let Some(pos) = trimmed.rfind("元素") {
-        let after = &trimmed[pos + "元素".len()..].trim();
-        if !after.is_empty() {
-            return after.to_string();
-        }
-    }
-    trimmed.to_string()
-}
-
-fn fuzzy_char_match(ocr_name: &str, expected: &str) -> bool {
-    let ocr_chars: Vec<char> = ocr_name.chars().collect();
-    let exp_chars: Vec<char> = expected.chars().collect();
-    if ocr_chars.len() != exp_chars.len() || ocr_chars.len() < 2 {
-        return false;
-    }
-    let diffs = ocr_chars
-        .iter()
-        .zip(exp_chars.iter())
-        .filter(|(a, b)| a != b)
-        .count();
-    diffs <= 1
 }
