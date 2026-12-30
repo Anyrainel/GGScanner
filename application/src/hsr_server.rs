@@ -1,5 +1,6 @@
 //! Loopback HTTP transport. The worker owns game execution; this thread only
 //! validates and queues requests, so status stays responsive during OCR.
+use hsr_scanner::batch::BatchRequest;
 use hsr_scanner::manager::ManagerInstructionsEnvelope;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -27,6 +28,7 @@ pub struct ScanRequest {
 pub enum Job {
     Manage(ManagerInstructionsEnvelope),
     Scan(ScanRequest),
+    Batch(BatchRequest),
 }
 
 impl Job {
@@ -34,6 +36,7 @@ impl Job {
         match self {
             Self::Manage(_) => "manage",
             Self::Scan(_) => "scan",
+            Self::Batch(_) => "batch",
         }
     }
     fn key(&self) -> Option<&str> {
@@ -48,6 +51,7 @@ impl Job {
             Self::Scan(s) => {
                 usize::from(s.characters) + usize::from(s.light_cones) + usize::from(s.relics)
             },
+            Self::Batch(b) => b.actions.len(),
         }
     }
 }
@@ -205,11 +209,12 @@ fn handle(
         reply(request, 202, json!({"status":"stopping"}), origin);
         return;
     }
-    if request.method() != &Method::Post || !matches!(path, "/manage" | "/scan") {
+    if request.method() != &Method::Post || !matches!(path, "/manage" | "/scan" | "/batch") {
         reply(request, 404, json!({"error":"not_found"}), origin);
         return;
     }
     let manage = path == "/manage";
+    let batch = path == "/batch";
     if !request.headers().iter().any(|h| {
         h.field.equiv("Content-Type")
             && h.value
@@ -233,7 +238,13 @@ fn handle(
         return;
     }
     if dump_job_data {
-        let endpoint = if manage { "hsr_manage" } else { "hsr_scan" };
+        let endpoint = if manage {
+            "hsr_manage"
+        } else if batch {
+            "hsr_batch"
+        } else {
+            "hsr_scan"
+        };
         if let Err(error) =
             yas::utils::request_log::save_request_log(std::path::Path::new("log"), endpoint, &bytes)
         {
@@ -244,16 +255,40 @@ fn handle(
             );
         }
     }
-    let job = if manage {
-        let text = match std::str::from_utf8(&bytes) {
-            Ok(text) => text,
+    // Both /manage and /batch consume UTF-8 JSON text; /scan uses a typed
+    // serde slice. Parse the text once up front for the text-based endpoints.
+    let text = if manage || batch {
+        match std::str::from_utf8(&bytes) {
+            Ok(text) => Some(text),
             Err(_) => {
                 reply(request, 400, json!({"error":"invalid_utf8"}), origin);
                 return;
             },
-        };
-        match ManagerInstructionsEnvelope::parse_json(text) {
+        }
+    } else {
+        None
+    };
+    let job = if manage {
+        match ManagerInstructionsEnvelope::parse_json(text.unwrap()) {
             Ok(envelope) => Some(Job::Manage(envelope)),
+            Err(error) => {
+                let hint = error.hint();
+                reply(
+                    request,
+                    400,
+                    json!({"error": {
+                        "zh": hint.select(hsr_scanner::localization::Language::ZhCn),
+                        "en": hint.select(hsr_scanner::localization::Language::En),
+                        "details": error.localized_message(hsr_scanner::localization::Language::En),
+                    }}),
+                    origin,
+                );
+                return;
+            },
+        }
+    } else if batch {
+        match BatchRequest::parse_json(text.unwrap()) {
+            Ok(batch_request) => Some(Job::Batch(batch_request)),
             Err(error) => {
                 let hint = error.hint();
                 reply(

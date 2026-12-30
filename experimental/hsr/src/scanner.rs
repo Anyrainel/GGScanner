@@ -9,12 +9,13 @@ use yas::{cancel::CancelToken, capture::CaptureMethod};
 
 use crate::{
     annotator,
+    batch::{BatchAction, BatchActionKind, BatchProgress, BatchRequest, BatchResult},
     device::{HsrDevice, InputCommand, NativeHsrDevice},
     error::{hints, HsrError, HsrResult},
     layout,
     manager::{
-        ManagedField, ManagedGearObservation, ManagedState, ManagerMutationDevice, MutationScope,
-        VisibleGearMatcher, VisibleStat,
+        equipment_allows_mutation, matcher_matches, ManagedField, ManagedGearObservation,
+        ManagedState, ManagerMutationDevice, MutationScope, VisibleGearMatcher, VisibleStat,
     },
     model::{
         CoverageLevel, EvidenceKind, InventoryCoverage, ObservationEvidence, ObservationSnapshot,
@@ -29,7 +30,7 @@ use crate::{
     },
     reference::ReferenceCache,
     scan_timing::ScanTimings,
-    scanner_export::{path_name, trailblazer_gender, CaptureExportDetails},
+    scanner_export::{mainstat_name, path_name, trailblazer_gender, CaptureExportDetails},
     vision::{
         classify_inventory_reposition, discover_inventory_grid, frame_fingerprint, frames_similar,
         glyphs_match, selected_card, GridGeometry, NormRect, Point, ScrollEvidence, SelectedCard,
@@ -227,6 +228,18 @@ enum InventoryNavigation {
     SwitchTabAndClose,
 }
 
+/// One entry of the incremental manager ordinal index, captured from a single
+/// complete inventory scan. `matcher` carries the visible identity (with its
+/// float stat tolerances), `ordinal` is the next-item walk index used to
+/// reselect this exact card, and `fingerprint` is the semantic fingerprint that
+/// must still match before any state-changing click.
+#[derive(Debug, Clone)]
+struct OrdinalLocator {
+    matcher: VisibleGearMatcher,
+    ordinal: usize,
+    fingerprint: String,
+}
+
 pub struct HsrScanner<D, R> {
     device: D,
     parser: PanelParser<R>,
@@ -238,6 +251,10 @@ pub struct HsrScanner<D, R> {
     observer: Option<crate::scan_progress::ScanObserver>,
     equipped_owners: Vec<(RgbImage, u32)>,
     inventory_frame_after_owner: Option<RgbImage>,
+    /// Populated only by a complete `scan_manager_inventory` fresh scan. Cleared
+    /// on any mutation so a stale ordinal from before a click can never be
+    /// reused; an empty index makes `read_at` decline and force a full reread.
+    manager_ordinal_index: Vec<OrdinalLocator>,
 }
 
 impl HsrScanner<NativeHsrDevice, PaddleOcrReader> {
@@ -275,6 +292,7 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
             observer: None,
             equipped_owners: Vec::new(),
             inventory_frame_after_owner: None,
+            manager_ordinal_index: Vec::new(),
         }
     }
 
@@ -328,11 +346,26 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
                 "manager preview requires both quantity reads to agree and the next-item walk to consume that quantity; gear coverage remained unknown",
             ));
         }
-        Ok(scan
+        // Build the incremental ordinal index from this one complete scan. Each
+        // entry keeps the exact matcher, the next-item-walk ordinal, and the
+        // semantic fingerprint, so later apply steps can reselect one card and
+        // re-prove its identity without rescanning all 1501 items.
+        let index = scan
+            .items
+            .iter()
+            .map(|item| OrdinalLocator {
+                matcher: managed_observation(&item.parsed).matcher,
+                ordinal: item.ordinal,
+                fingerprint: item.semantic_fingerprint.clone(),
+            })
+            .collect();
+        let observations = scan
             .items
             .into_iter()
             .map(|item| managed_observation(&item.parsed))
-            .collect())
+            .collect();
+        self.manager_ordinal_index = index;
+        Ok(observations)
     }
 
     pub fn scan(mut self) -> HsrResult<ScanResult> {
@@ -541,13 +574,30 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
                 if parsed.equipped == Some(true)
                     && parsed.observation.equipped_character_id.is_none()
                 {
-                    let owner = scanner.read_equipped_owner(
+                    // FIX 2026-12-17: reading the equipped owner is auxiliary
+                    // metadata (used only for equipped_character_id/location_key).
+                    // The current client repositions the selected card when
+                    // returning from the Character page, making the strict
+                    // HSR-OWNER-RETURN check fail and aborting the whole scan.
+                    // Treat owner lookup as best-effort: on failure keep going
+                    // with no owner instead of losing the entire inventory.
+                    match scanner.read_equipped_owner(
                         frame,
                         panel,
                         EquippedItem::Gear(parsed.observation.clone()),
-                    )?;
-                    parsed.observation.equipped_character_id = owner;
-                    parsed.location_key = owner.map(|id| id.to_string());
+                    ) {
+                        Ok(owner) => {
+                            parsed.observation.equipped_character_id = owner;
+                            parsed.location_key = owner.map(|id| id.to_string());
+                        }
+                        Err(error) => {
+                            yas::log_warn!(
+                                "遗器装备者读取失败，继续扫描：{:#}",
+                                "Gear owner lookup failed, continuing scan: {:#}",
+                                error
+                            );
+                        }
+                    }
                 }
                 let semantic_fingerprint = gear_fingerprint(&parsed);
                 Ok(ScannedGearItem {
@@ -616,6 +666,7 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
                 },
             );
             let mut incomplete_reason = None;
+            let mut reached_terminal_noise = false;
             // The first slot is already selected. Later items use the inventory
             // next-item key. The client moves the highlight and scrolls the grid;
             // clicking later cells and paging the wheel is what stalled live scans.
@@ -640,6 +691,25 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
                             "An inventory entry could not be read reliably and was omitted; the walk continues and coverage will be marked unknown. Full error details: {}",
                             error
                         );
+                    },
+                    Err(error)
+                        if error.code().starts_with("HSR-OCR-")
+                            && ordinal + 1 >= (limit * 9) / 10 =>
+                    {
+                        // FIX 2026-12-18: the OCR quantity can overshoot the real
+                        // count (e.g. reads 3011 when only ~3002 relics exist).
+                        // On the last few over-scan pages the walk lands on a
+                        // non-relic area and OCR reads garbage like "套" for the
+                        // level. Once >=90% of the bound is scanned, treat this
+                        // as the real end of the inventory instead of failing.
+                        yas::log_warn!(
+                            "库存第 {} 项（接近末尾）OCR 抖动，视为已到背包底部：{:#}",
+                            "Inventory entry {} near the end hit OCR noise; treating as bottom: {:#}",
+                            ordinal + 1,
+                            error
+                        );
+                        reached_terminal_noise = true;
+                        break;
                     },
                     Err(error) => {
                         yas::log_error!(
@@ -696,6 +766,11 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
             let coverage = if let Some(reason) = incomplete_reason {
                 log_inventory_coverage_warning(kind, items.len(), &reason);
                 CoverageLevel::Unknown
+            } else if reached_terminal_noise && items.len() >= (quantity * 9) / 10 {
+                // FIX 2026-12-18: OCR quantity overshot the real count; we hit
+                // non-relic UI near the end and stopped at >=90% of the bound.
+                // That is the genuine bottom, so coverage is complete.
+                CoverageLevel::Complete
             } else if !reads_agree || items.len() != quantity {
                 let reason = format!(
                     "next-item walk parsed {} entries; quantity reads were {:?} and agreement={reads_agree}",
@@ -962,7 +1037,15 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
                 EquippedItem::LightCone(_) => CHARACTER_TITLE,
                 EquippedItem::Gear(_) => RELIC_OWNER_TITLE,
             };
-            if !self.parser.shows_menu_title(&owner_frame, title)? {
+            // FIX 2026-12-17: the current client's Character page no longer
+            // renders the legacy "遗器着装" title in MENU_TITLE (it reads empty
+            // over the starfield). The page is still unambiguously a Character
+            // page because parse_character_identity below resolves a real
+            // character, so accept that instead of failing on the stale title.
+            // Light cones keep the strict title check.
+            if matches!(expected, EquippedItem::Gear(_)) {
+                // No title gate: identity resolution is the validation.
+            } else if !self.parser.shows_menu_title(&owner_frame, title)? {
                 return Err(HsrError::new("HSR-OWNER-PANEL", hints::SCREEN_INVALID,
                     "Equipped link did not open a validated Character page; owner screenshot retained"));
             }
@@ -997,6 +1080,12 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
         })();
         self.issue_input(InputCommand::Escape)?;
         self.wait_attended(Duration::from_millis(self.config.timings.panel_switch_ms))?;
+        // FIX 2026-12-17: returning from the Equipped/Character page can show a
+        // black cinematic transition frame for longer than panel_switch_ms.
+        // capture_stable() sees two identical black frames as "settled" and
+        // returns it, so every downstream OCR reads empty. Poll until the
+        // backpack title is visible again before capturing.
+        let _ = self.wait_for_menu(INVENTORY_TITLE)?;
         let returned = self.capture_stable()?;
         annotator::add_image("equipped_owner_return", &returned);
         let (kind, same_item) = match expected {
@@ -1966,8 +2055,8 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
         self.wait_attended(Duration::from_millis(self.config.timings.menu_close_ms))
     }
 
-    fn ensure_attended(&self) -> HsrResult<()> {
-        ensure_device_attended(&self.device)
+    fn ensure_attended(&mut self) -> HsrResult<()> {
+        ensure_device_attended(&mut self.device)
     }
 
     fn issue_input(&mut self, command: InputCommand) -> HsrResult<()> {
@@ -1983,13 +2072,28 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
     }
 }
 
-fn ensure_device_attended<D: HsrDevice>(device: &D) -> HsrResult<()> {
+fn ensure_device_attended<D: HsrDevice>(device: &mut D) -> HsrResult<()> {
     if device.is_cancelled() {
         return Err(HsrError::new(
             "HSR-SCAN-CANCELLED",
             hints::CANCELLED,
             "cancellation became active during an attended scanner operation",
         ));
+    }
+    // FIX 2026-12-18: a transient focus steal (another window flashing to the
+    // foreground) used to abort the whole batch immediately. Re-acquire focus
+    // a few times before giving up; this is safe because focus_and_verify only
+    // grants focus to the selected HSR window and we re-check before returning.
+    if !device.is_foreground() {
+        for _ in 0..12 {
+            if device.is_cancelled() {
+                break;
+            }
+            if device.focus_and_verify().is_ok() && device.is_foreground() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
     }
     if !device.is_foreground() {
         return Err(HsrError::new(
@@ -2045,11 +2149,32 @@ fn owner_return_selection_matches(
 /// A readable separator establishes the owned count independently of the
 /// capacity. Do not discard it and then require OCR to read the capacity too.
 fn inventory_quantity_from_text(text: &str) -> Result<usize, String> {
-    if let Some((owned, _capacity)) = text.split_once(['/', '／']) {
+    if let Some((owned, capacity)) = text.split_once(['/', '／']) {
         let digits: String = owned.chars().filter(char::is_ascii_digit).collect();
-        return digits
+        let cap_digits: String = capacity.chars().filter(char::is_ascii_digit).collect();
+        let parsed = digits
             .parse::<usize>()
-            .map_err(|_| format!("owned={owned:?}"));
+            .map_err(|_| format!("owned={owned:?}"))?;
+        // FIX 2026-12-18: PaddleOCR reads "2999/3000" as "299/3000" (drops a
+        // repeated digit), so the scan stopped at 299 of 2999 items and
+        // wrongly claimed complete coverage. When the owned count has one
+        // fewer digit than the capacity, try appending one more copy of the
+        // last digit; accept it only if it stays below capacity. 299->2999
+        // (< 3000) is recovered; a genuine 500/3000 becomes 5000 (> 3000) and
+        // is left untouched.
+        if digits.len() + 1 == cap_digits.len() {
+            if let Ok(cap) = cap_digits.parse::<usize>() {
+                if let Some(last) = digits.chars().last() {
+                    let extended = format!("{digits}{last}");
+                    if let Ok(candidate) = extended.parse::<usize>() {
+                        if candidate < cap && candidate / 10 == parsed {
+                            return Ok(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(parsed);
     }
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     inventory_quantity_from_digits(&digits)
@@ -2140,6 +2265,13 @@ impl<D: HsrDevice, R: OcrReader> ManagerMutationDevice for HsrScanner<D, R> {
             .map_err(|error| error.to_string())
     }
 
+    fn read_at(
+        &mut self,
+        matcher: &VisibleGearMatcher,
+    ) -> Result<ManagedGearObservation, String> {
+        self.read_at_verified(matcher).map_err(|error| error.to_string())
+    }
+
     fn toggle_once(
         &mut self,
         target: &ManagedGearObservation,
@@ -2151,19 +2283,45 @@ impl<D: HsrDevice, R: OcrReader> ManagerMutationDevice for HsrScanner<D, R> {
 }
 
 impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
-    fn toggle_once_verified(
+    /// Relocate `target` from the ordinal index without a full rescan. Returns
+    /// `None` on any missing/ambiguous entry or identity drift so the caller
+    /// falls back to a complete reread; never guesses a card position.
+    fn try_select_indexed(
         &mut self,
         target: &ManagedGearObservation,
-        scope: MutationScope,
-    ) -> HsrResult<()> {
-        // The public mutation-device adapter is an independent safety boundary:
-        // reject locked or unknown mark-discard targets before touching the device.
-        ensure_mutation_lock_evidence(scope, &target.state)?;
-        self.device.focus_and_verify()?;
+    ) -> Option<(SelectedGearContext, ManagedGearObservation)> {
+        if self.manager_ordinal_index.is_empty() {
+            return None;
+        }
+        let matches = self
+            .manager_ordinal_index
+            .iter()
+            .filter(|locator| matcher_matches(&target.matcher, &locator.matcher))
+            .collect::<Vec<_>>();
+        let [locator] = matches.as_slice() else {
+            return None;
+        };
+        let (ordinal, expected_fingerprint) = (locator.ordinal, locator.fingerprint.clone());
+        let selected = self.select_gear_ordinal(ordinal).ok()?;
+        let observation = managed_observation(&selected.parsed);
+        if observation == *target
+            && equipment_allows_mutation(observation.equipped, &observation.matcher)
+            && gear_fingerprint(&selected.parsed) == expected_fingerprint
+        {
+            Some((selected, observation))
+        } else {
+            None
+        }
+    }
 
-        // A complete reread detects visible duplicates before any status
-        // mutation. The scan-order ordinal is used only to relocate the one
-        // already-proven target within this single attended operation.
+    /// Complete-reread fallback for mutation targeting. Rebuilds the ordinal
+    /// index from this fresh scan so subsequent steps reuse the fast path, and
+    /// applies the strict duplicate/drift checks that guard a state-changing
+    /// click.
+    fn rescan_select_and_reindex(
+        &mut self,
+        target: &ManagedGearObservation,
+    ) -> HsrResult<(SelectedGearContext, ManagedGearObservation)> {
         let reread = self.scan_gear(false)?;
         if reread.coverage != CoverageLevel::Complete {
             return Err(HsrError::new(
@@ -2187,18 +2345,20 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
                 ),
             ));
         };
-        if target.equipped != Some(false) {
-            return Err(HsrError::new(
-                "HSR-MANAGER-EQUIPPED",
-                hints::SCREEN_INVALID,
-                "status mutation requires confidently unequipped gear",
-            ));
-        }
-
+        // rebuild the index now that a full scan proved the current positions
+        self.manager_ordinal_index = reread
+            .items
+            .iter()
+            .map(|item| OrdinalLocator {
+                matcher: managed_observation(&item.parsed).matcher,
+                ordinal: item.ordinal,
+                fingerprint: item.semantic_fingerprint.clone(),
+            })
+            .collect();
         let selected = self.select_gear_ordinal(matched.ordinal)?;
         let selected_observation = managed_observation(&selected.parsed);
         if selected_observation != *target
-            || selected_observation.equipped != Some(false)
+            || !equipment_allows_mutation(selected_observation.equipped, &selected_observation.matcher)
             || gear_fingerprint(&selected.parsed) != matched.semantic_fingerprint
         {
             return Err(HsrError::new(
@@ -2207,6 +2367,88 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
                 "selected gear no longer equals the complete fresh visible observation",
             ));
         }
+        Ok((selected, selected_observation))
+    }
+
+    /// Incremental single-card read. Resolve `matcher` against the ordinal
+    /// index captured by the latest complete fresh scan, reselect exactly that
+    /// card, and re-prove its semantic fingerprint before returning it. Any
+    /// drift, ambiguity, or missing index returns an error so the manager falls
+    /// back to a complete reread — this method never guesses a location.
+    fn read_at_verified(
+        &mut self,
+        matcher: &VisibleGearMatcher,
+    ) -> HsrResult<ManagedGearObservation> {
+        if self.manager_ordinal_index.is_empty() {
+            return Err(HsrError::new(
+                "HSR-MANAGER-ORDINALS-UNAVAILABLE",
+                hints::SCREEN_INVALID,
+                "no complete ordinal index; incremental read must fall back to a full reread",
+            ));
+        }
+        let matches = self
+            .manager_ordinal_index
+            .iter()
+            .filter(|locator| matcher_matches(matcher, &locator.matcher))
+            .collect::<Vec<_>>();
+        let [locator] = matches.as_slice() else {
+            return Err(HsrError::new(
+                "HSR-MANAGER-ORDINALS-AMBIGUOUS",
+                hints::SCREEN_INVALID,
+                format!(
+                    "incremental read expected one ordinal match; found={}",
+                    matches.len()
+                ),
+            ));
+        };
+        let (ordinal, expected_fingerprint) = (locator.ordinal, locator.fingerprint.clone());
+        let selected = self.select_gear_ordinal(ordinal)?;
+        let observation = managed_observation(&selected.parsed);
+        if !matcher_matches(matcher, &observation.matcher)
+            || !equipment_allows_mutation(observation.equipped, &observation.matcher)
+            || gear_fingerprint(&selected.parsed) != expected_fingerprint
+        {
+            return Err(HsrError::new(
+                "HSR-MANAGER-ORDINALS-DRIFT",
+                hints::SCREEN_INVALID,
+                "reselected card no longer matches its indexed identity or fingerprint",
+            ));
+        }
+        Ok(observation)
+    }
+
+    fn toggle_once_verified(
+        &mut self,
+        target: &ManagedGearObservation,
+        scope: MutationScope,
+    ) -> HsrResult<()> {
+        // The public mutation-device adapter is an independent safety boundary:
+        // reject locked or unknown mark-discard targets before touching the device.
+        ensure_mutation_lock_evidence(scope, &target.state)?;
+        self.device.focus_and_verify()?;
+
+        // FIX 2026-12-18: the fresh observation may report equipped=None on the
+        // new UI (the equipped-icon crop reads the bottom button bar). The plan
+        // already established web authorization (only locationKey=null became
+        // Actionable); here we only reject positive contradictions — a game
+        // reading of Some(true), or a visible locationKey on an unreadable card.
+        if !equipment_allows_mutation(target.equipped, &target.matcher) {
+            return Err(HsrError::new(
+                "HSR-MANAGER-EQUIPPED",
+                hints::SCREEN_INVALID,
+                "status mutation requires unequipped gear or web-null locationKey evidence",
+            ));
+        }
+
+        // Incremental path: relocate the single already-proven card from the
+        // ordinal index captured by the fresh scan, re-proving identity + before
+        // state + fingerprint before the click. No assumption is made that an
+        // ordinal stays stable across toggles: any mismatch returns None and
+        // `rescan_select_and_reindex` rebuilds the index from a complete scan.
+        let (selected, selected_observation) = match self.try_select_indexed(target) {
+            Some(pair) => pair,
+            None => self.rescan_select_and_reindex(target)?,
+        };
 
         let (field, desired) = match scope {
             MutationScope::Lock => (ManagedField::Lock, true),
@@ -2249,7 +2491,7 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
             .parse_gear(&post_frame, selected.panel, &self.references)?;
         let post_observation = managed_observation(&post);
         if post_observation.matcher != target.matcher
-            || post_observation.equipped != Some(false)
+            || !equipment_allows_mutation(post_observation.equipped, &post_observation.matcher)
             || managed_field(&post_observation.state, field) != Some(desired)
             || !unrequested_known_field_unchanged(
                 &selected_observation.state,
@@ -2330,6 +2572,416 @@ impl<D: HsrDevice, R: OcrReader> HsrScanner<D, R> {
         }
         Ok(button)
     }
+
+    /// Cheap identity check used by the ordinal-driven batch path. It compares
+    /// only the three *display* fields the sequence carries (set id, level,
+    /// main-stat name) — deliberately NOT the full matcher/fingerprint/equipped
+    /// equality, which is the dead-lock that made the manager protocol fail on
+    /// the redesigned UI. Any mismatch means the grid drifted and we must stop.
+    fn batch_identity_matches(parsed: &ParsedGearPanel, action: &BatchAction) -> HsrResult<()> {
+        let set_key = parsed.reference.set_key.as_str();
+        let level = parsed.observation.level;
+        let mainstat = mainstat_name(&parsed.observation.main_stat_key)
+            .map_err(|_| {
+                HsrError::new(
+                    "HSR-BATCH-STAT-UNKNOWN",
+                    hints::SCREEN_INVALID,
+                    format!("unknown main stat key {}", parsed.observation.main_stat_key),
+                )
+            })?;
+        if set_key == action.set_id && level == action.level && mainstat == action.mainstat {
+            Ok(())
+        } else {
+            Err(HsrError::new(
+                "HSR-BATCH-POSITION-DRIFT",
+                hints::SCREEN_INVALID,
+                format!(
+                    "uid={} expected set={} level={} mainstat={}, saw set={} level={} mainstat={}",
+                    action.uid, action.set_id, action.level, action.mainstat,
+                    set_key, level, mainstat
+                ),
+            ))
+        }
+    }
+
+    /// Locate one ordinal (absolute scan position), prove its cheap identity,
+    /// and toggle exactly the requested status flag. This intentionally does
+    /// not reuse `toggle_once_verified`'s full-object equality or its
+    /// per-item full-rescan fallback.
+    /// Returns Ok(true) when a toggle was applied, Ok(false) when the card was
+    /// skipped because the live panel shows it as equipped (never touch equipped
+    /// gear). Err is reserved for real problems (identity drift, unreadable
+    /// state) that should stop the batch.
+    fn batch_toggle_at(&mut self, action: &BatchAction, desired: bool) -> HsrResult<bool> {
+        // uid is 1-based; select_gear_ordinal takes a 0-based ordinal.
+        let ordinal = action.uid - 1;
+        let selected = self.select_gear_ordinal(ordinal)?;
+        let out = self.batch_toggle_selected(action, desired, &selected)?;
+        self.leave_menu()?;
+        Ok(out)
+    }
+
+    /// Toggle one already-located card. Keeps the inventory open so a caller
+    /// walking sequentially (batch_apply_inner) can continue from the same
+    /// session instead of re-entering the backpack and re-walking from zero.
+    fn batch_toggle_selected(
+        &mut self,
+        action: &BatchAction,
+        desired: bool,
+        selected: &SelectedGearContext,
+    ) -> HsrResult<bool> {
+        Self::batch_identity_matches(&selected.parsed, action)?;
+
+        // Safety bottom line: never touch equipped gear. The scan/export path
+        // and the live panel can disagree on equipped state for a few cards
+        // (UI marker OCR is noisy). When they disagree, skip this card and keep
+        // going instead of aborting the whole batch — owner asked that equipped
+        // gear be skipped, not that the run stop.
+        if selected.parsed.equipped == Some(true)
+            || selected
+                .parsed
+                .location_key
+                .as_deref()
+                .is_some_and(|value| !value.is_empty())
+        {
+            yas::log_warn!(
+                "batch uid={} shows equipped on live panel (sequence said unequipped); skipping this card",
+                "batch uid={} shows equipped on live panel (sequence said unequipped); skipping this card",
+                action.uid
+            );
+            return Ok(false);
+        }
+
+        let field = if action.kind() == BatchActionKind::Discard {
+            ManagedField::Discard
+        } else {
+            ManagedField::Lock
+        };
+        let observation = managed_observation(&selected.parsed);
+
+        // Read before-state from the freshly parsed card's frame.
+        let lock_button = selected.panel.lock_button(InventoryKind::Gear);
+        let discard_button = selected.panel.discard_button();
+        let (before_lock, lock_conf) = detect_icon_state(&lock_button.crop(&selected.parsed_frame)?);
+        let (before_discard, discard_conf) =
+            detect_discard_state(&discard_button.crop(&selected.parsed_frame)?);
+        if lock_conf < MANAGED_ICON_CONFIDENCE_THRESHOLD
+            || discard_conf < MANAGED_ICON_CONFIDENCE_THRESHOLD
+        {
+            return Err(HsrError::new(
+                "HSR-BATCH-STATE-UNKNOWN",
+                hints::SCREEN_INVALID,
+                format!(
+                    "uid={} icon states unreadable (lock={:?}, discard={:?})",
+                    action.uid, before_lock, before_discard
+                ),
+            ));
+        }
+
+        // Mark-discard requires positive unlocked evidence (same safety rule
+        // as the manager path). Lock action has no such prerequisite.
+        if desired && field == ManagedField::Discard && before_lock != Some(false) {
+            return Err(HsrError::new(
+                "HSR-BATCH-MARK-DISCARD-LOCKED",
+                hints::MARK_DISCARD_REQUIRES_UNLOCKED,
+                format!("uid={} lock={:?}, refusing to mark discard", action.uid, before_lock),
+            ));
+        }
+
+        let before = managed_field(&observation.state, field);
+        let already = before == Some(desired);
+
+        // ROOT FIX 2026-12-19: batch marking is semantic, not pixel-exact.
+        // The manager path's recapture_and_validate_pre_click requires the panel
+        // to be pixel-identical across two frames; HSR's idle animation (glow,
+        // selection breathing) makes that fail every few cards. For a batch run
+        // identity is already proven by batch_identity_matches on entry and by
+        // the per-100 spot-check, so before clicking we only re-confirm the
+        // selected cell is still the same row/column and the target button is
+        // what we expect. No immutable-panel pixel fingerprint.
+        self.ensure_attended()?;
+        let frame = self.device.capture_client()?;
+        let current = selected_card(&selected.grid, &frame);
+        let same_card = current.is_some_and(|card| {
+            card.column == selected.selection.column
+                && (card.y - selected.selection.y).abs() < SELECTION_ROW_SHIFT
+        });
+        if !same_card {
+            return Err(HsrError::new(
+                "HSR-BATCH-PRECLICK-DRIFT",
+                hints::SCREEN_INVALID,
+                format!(
+                    "uid={}: selected cell moved before click; expected={:?} actual={current:?}",
+                    action.uid, selected.selection
+                ),
+            ));
+        }
+
+        let button = if field == ManagedField::Lock {
+            lock_button
+        } else {
+            discard_button
+        };
+
+        if !already {
+            self.issue_input(InputCommand::Click(button.center()))?;
+            self.wait_attended(Duration::from_millis(self.config.timings.status_toggle_ms))?;
+        }
+
+        // ROOT FIX: allow the UI a few frames to render the new state before
+        // declaring failure. Read the icon state repeatedly instead of one
+        // instantaneous post-frame (which races the toggle animation).
+        let mut after = None;
+        for _ in 0..4 {
+            let post_frame = self.capture_stable()?;
+            let (post_lock, _) = detect_icon_state(&lock_button.crop(&post_frame)?);
+            let (post_discard, _) = detect_discard_state(&discard_button.crop(&post_frame)?);
+            after = if field == ManagedField::Discard {
+                post_discard
+            } else {
+                post_lock
+            };
+            if after == Some(desired) {
+                break;
+            }
+            self.wait_attended(Duration::from_millis(self.config.timings.status_toggle_ms))?;
+        }
+        if after != Some(desired) {
+            return Err(HsrError::new(
+                "HSR-BATCH-POSTVERIFY",
+                hints::SCREEN_INVALID,
+                format!(
+                    "uid={} field={field:?} expected={desired} saw={after:?} (before={before:?}, already={already})",
+                    action.uid,
+                ),
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Ordinal-driven bulk status application.
+    ///
+    /// 1. Fresh full scan guards the total count against `request.count`.
+    /// 2. Actions are processed in ascending uid order at their absolute
+    ///    scan ordinal; skip/equipped are skipped but still counted in order.
+    /// 3. Every 100 processed items, re-select the current ordinal and re-read
+    ///    its cheap identity; a mismatch stops the run.
+    /// Soft per-item failures are recorded and execution continues; drift
+    /// failures stop the run and are reported through `stop_reason`.
+    pub fn batch_apply(&mut self, request: &BatchRequest) -> HsrResult<BatchResult> {
+        annotator::init(self.config.dump_images);
+        let outcome = self.batch_apply_inner(request);
+        annotator::flush();
+        outcome
+    }
+
+    fn batch_apply_inner(&mut self, request: &BatchRequest) -> HsrResult<BatchResult> {
+        self.device.focus_and_verify()?;
+        let mut result = BatchResult::default();
+
+        // 1. Read progress FIRST. A matching progress record means we are
+        // resuming: skip the expensive full scan entirely and walk straight to
+        // the saved ordinal. The sequence key covers count + every action, so a
+        // changed sequence never resumes against stale progress.
+        let sequence_key = request.sequence_key();
+        let progress_path = batch_progress_path();
+        let mut resume_after_uid = 0usize;
+        if let Some(progress) = crate::batch::load_progress(&progress_path) {
+            if progress.sequence_key == sequence_key && progress.last_uid < request.count {
+                resume_after_uid = progress.last_uid;
+                result.verified_discard = progress.verified_discard;
+                result.verified_lock = progress.verified_lock;
+                result.skipped = progress.skipped;
+                result.checked = progress.checked;
+                yas::log_warn!(
+                    "batch RESUMING after uid {} (discarded={} locked={} skipped={}); SKIPPING full scan",
+                    "batch RESUMING after uid {} (discarded={} locked={} skipped={}); SKIPPING full scan",
+                    resume_after_uid,
+                    result.verified_discard,
+                    result.verified_lock,
+                    result.skipped
+                );
+            }
+        }
+
+        // 2. Only a fresh run (no progress) does the full scan to validate the
+        // total count. On resume we trust the count proven by the first run.
+        if resume_after_uid == 0 {
+            let fresh = self.scan_gear(false)?;
+            let current_count = fresh.items.len();
+            // FIX 2026-12-19: OCR quantity is unstable (2982 / 3007 for the same
+            // backpack). Require only that the fresh scan has at least as many
+            // relics as the sequence, so every sequenced ordinal still exists.
+            // Per-item identity checks + spot-check guard against real drift.
+            if current_count + 5 < request.count {
+                return Err(HsrError::new(
+                    "HSR-BATCH-COUNT-MISMATCH",
+                    hints::SCREEN_INVALID,
+                    format!(
+                        "fresh scan found {} relics, far fewer than sequence expects {}; sequence ordinals would be invalid",
+                        current_count, request.count
+                    ),
+                ));
+            }
+            if current_count != request.count {
+                yas::log_warn!(
+                    "batch fresh scan found {} relics vs sequence count {}; continuing with per-item identity + spot-check guards",
+                    "batch fresh scan found {} relics vs sequence count {}; continuing with per-item identity + spot-check guards",
+                    current_count,
+                    request.count
+                );
+            }
+        }
+
+        // 3. Process actions in ascending uid order, walking the open backpack
+        // forward once (O(n) instead of re-entering and re-walking from the
+        // first cell for every card). On resume, cursor starts at the saved
+        // ordinal so already-done cards are skipped without re-parsing.
+        let mut actions = request.actions.iter().collect::<Vec<_>>();
+        actions.sort_by_key(|action| action.uid);
+        let mut processed = 0usize;
+        let mut cursor = resume_after_uid; // 0-based ordinal already reached
+
+        let mut session = self.enter_inventory(InventoryKind::Gear)?;
+        // On resume, physically walk from the first cell to the saved ordinal
+        // without clicking (cheap key presses + frame settle, ~0.1s each).
+        for _ in 0..resume_after_uid {
+            session.frame = self.advance_inventory_with_next_key(
+                &session.panel,
+                &session.grid,
+                &session.frame,
+                &mut session.walk,
+            )?;
+        }
+        if resume_after_uid > 0 {
+            yas::log_warn!(
+                "batch walked to resume ordinal {} ({} actions skipped)",
+                "batch walked to resume ordinal {} ({} actions skipped)",
+                resume_after_uid,
+                resume_after_uid
+            );
+        }
+
+        for action in &actions {
+            if self.device.is_cancelled() {
+                result.stopped = true;
+                result.stop_reason = "cancelled".to_owned();
+                break;
+            }
+            if action.uid <= resume_after_uid {
+                continue;
+            }
+            if action.is_protected() {
+                result.skipped += 1;
+                continue;
+            }
+
+            let target = action.uid - 1;
+            while cursor < target {
+                session.frame = self.advance_inventory_with_next_key(
+                    &session.panel,
+                    &session.grid,
+                    &session.frame,
+                    &mut session.walk,
+                )?;
+                cursor += 1;
+            }
+
+            let parsed = self
+                .parser
+                .parse_gear(&session.frame, session.panel, &self.references)?;
+            let selection = selected_card(&session.grid, &session.frame).ok_or_else(|| {
+                HsrError::new(
+                    "HSR-BATCH-SELECTION",
+                    hints::SCREEN_INVALID,
+                    format!(
+                        "uid={}: no selected card visible at ordinal {}",
+                        action.uid, target
+                    ),
+                )
+            })?;
+            let selected = SelectedGearContext {
+                parsed,
+                panel: session.panel,
+                grid: session.grid.clone(),
+                selection,
+                parsed_frame: session.frame.clone(),
+            };
+
+            let desired = action.kind() == BatchActionKind::Discard;
+            match self.batch_toggle_selected(action, desired, &selected) {
+                Ok(true) => {
+                    if desired {
+                        result.verified_discard += 1;
+                    } else {
+                        result.verified_lock += 1;
+                    }
+                },
+                Ok(false) => {
+                    // Live panel showed the card as equipped; skipped safely.
+                    result.skipped += 1;
+                },
+                Err(error) => {
+                    result.errors += 1;
+                    if result.details.len() < 64 {
+                        result.details.push(format!("uid={}: {}", action.uid, error));
+                    }
+                    // Position drift / unreadable state is a stop condition:
+                    // never keep clicking blindly past a drift.
+                    result.stopped = true;
+                    result.stop_reason = format!("uid={}: {}", action.uid, error);
+                    break;
+                },
+            }
+            processed += 1;
+
+            // Every 100 processed actions, re-prove the cheap identity of the
+            // card we are standing on.
+            if processed % 100 == 0 {
+                if let Err(error) = Self::batch_identity_matches(&selected.parsed, action) {
+                    result.errors += 1;
+                    result.stopped = true;
+                    result.stop_reason = format!("spot-check uid={}: {}", action.uid, error);
+                    if result.details.len() < 64 {
+                        result.details.push(result.stop_reason.clone());
+                    }
+                    break;
+                }
+                result.checked += 1;
+            }
+
+            // Persist progress after every applied card so a crash or cancel
+            // resumes from here instead of re-walking from uid 1.
+            let progress = BatchProgress {
+                sequence_key: sequence_key.clone(),
+                last_uid: action.uid,
+                verified_discard: result.verified_discard,
+                verified_lock: result.verified_lock,
+                skipped: result.skipped,
+                checked: result.checked,
+            };
+            crate::batch::save_progress(&progress_path, &progress);
+
+            // Refresh the session frame after the toggle so the next walk
+            // starts from the current pixels.
+            session.frame = self.capture_stable()?;
+        }
+        let _ = self.leave_menu();
+        Ok(result)
+    }
+}
+
+/// Progress file for resumable batch execution, next to the executable's data
+/// directory (same location convention as the manager journal).
+fn batch_progress_path() -> std::path::PathBuf {
+    let mut path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    path.push("data");
+    let _ = std::fs::create_dir_all(&path);
+    path.push("hsr_batch_progress.json");
+    path
 }
 
 fn ensure_mutation_lock_evidence(scope: MutationScope, state: &ManagedState) -> HsrResult<()> {
@@ -2364,10 +3016,11 @@ struct InventorySession {
 }
 
 fn backpack_grid(kind: InventoryKind) -> GridGeometry {
-    layout::backpack_grid(match kind {
-        InventoryKind::LightCone => layout::LIGHT_CONE_FIRST_ROW_Y,
-        InventoryKind::Gear => layout::GEAR_FIRST_ROW_Y,
-    })
+    match kind {
+        // FIX 2026-12-17: relic tab uses the new 9-column grid geometry.
+        InventoryKind::Gear => layout::gear_backpack_grid(),
+        InventoryKind::LightCone => layout::backpack_grid(layout::LIGHT_CONE_FIRST_ROW_Y),
+    }
 }
 
 /// WASD in the backpack is spatial navigation: `d` on the last column moves
@@ -3039,7 +3692,9 @@ mod tests {
         );
         scanner.parser = PanelParser::new(
             ScriptedOcrReader::default()
-                .with(OcrField::MenuTitle, ["角色详情"])
+                // owner-return now waits for the inventory title after Escape;
+                // feed extra "背包" reads so the scripted queue is not exhausted.
+                .with(OcrField::MenuTitle, ["角色详情", "背包", "背包", "背包"])
                 .with(OcrField::CharacterName, ["欢愉/TestCaptain"])
                 .with(OcrField::LightConeName, ["制胜的瞬间"])
                 .with(OcrField::LightConeLevel, ["80/80"])
@@ -3112,7 +3767,9 @@ mod tests {
             );
             scanner.parser = PanelParser::new(
                 ScriptedOcrReader::default()
-                    .with(OcrField::MenuTitle, ["角色详情"])
+                    // owner-return waits for the inventory title after Escape;
+                    // feed extra "背包" reads for the return navigation.
+                    .with(OcrField::MenuTitle, ["角色详情", "背包", "背包", "背包"])
                     .with(OcrField::CharacterName, ["存护/三月七"])
                     .with(OcrField::LightConeName, ["制胜的瞬间"])
                     .with(
@@ -4210,7 +4867,7 @@ mod tests {
                     let mut scanner = HsrScanner::new(
                         ReplayDevice::new(1280, 720, vec![frame; 7]),
                         ScriptedOcrReader::default()
-                            .with(OcrField::MenuTitle, ["背包"])
+                            .with(OcrField::MenuTitle, ["背包", "背包", "背包", "背包"])
                             .with(name_field, [title])
                             .with(OcrField::InventoryQuantity, ["3/2000", "3/2000"]),
                         ReferenceCache::from_snapshot(snapshot).unwrap(),

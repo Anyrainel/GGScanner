@@ -50,6 +50,29 @@ impl PPOCRModel {
         })
     }
 
+    /// FIX 2026-12-18: build a digit-only recognizer from the SAME weights.
+    /// The CTC decoder below maps every non-digit dictionary entry to "",
+    /// so a greedy argmax that lands on a Chinese glyph (e.g. "套" for "+15",
+    /// or a stray char in a count) contributes nothing to the output. This
+    /// fixes quantity "2999->299"/"3000->000" and level "+15->套" misreads
+    /// without touching the model weights or any other field's recognizer.
+    /// Digits plus the separators/units HSR actually renders are kept.
+    pub fn new_digits(onnx: &[u8], index_to_word: Vec<String>) -> Result<Self> {
+        let filtered = index_to_word
+            .into_iter()
+            .map(|word| {
+                let trimmed = word.trim();
+                let keep = !trimmed.is_empty()
+                    && trimmed.chars().all(|c| {
+                        c.is_ascii_digit()
+                            || matches!(c, '+' | '%' | '.' | '/' | '／' | ' ')
+                    });
+                if keep { word } else { String::new() }
+            })
+            .collect();
+        Self::new(onnx, filtered)
+    }
+
     pub fn get_average_inference_time(&self) -> Option<Duration> {
         None
     }

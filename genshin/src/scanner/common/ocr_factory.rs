@@ -55,6 +55,26 @@ impl ImageToText<RgbImage> for IdentifiedModel {
 ///
 /// All model weights are embedded at compile time via `include_bytes!`.
 pub fn create_ocr_model(backend: &str) -> Result<Box<dyn ImageToText<RgbImage> + Send>> {
+    create_ocr_model_impl(backend, false, "")
+}
+
+/// FIX 2026-12-18: a digit-only recognizer sharing the SAME onnx weights as
+/// `create_ocr_model`, but with all non-digit dictionary entries blanked so
+/// greedy CTC decode cannot emit Chinese glyphs into numeric fields.
+/// `model_suffix` makes model_id distinct from the full model so `same_model`
+/// never treats the two as interchangeable.
+pub fn create_ocr_model_digits(
+    backend: &str,
+    model_suffix: &str,
+) -> Result<Box<dyn ImageToText<RgbImage> + Send>> {
+    create_ocr_model_impl(backend, true, model_suffix)
+}
+
+fn create_ocr_model_impl(
+    backend: &str,
+    digits_only: bool,
+    model_suffix: &str,
+) -> Result<Box<dyn ImageToText<RgbImage> + Send>> {
     let id = canonical_backend(backend);
     let (model_bytes, dict_str, label): (&[u8], &str, &str) = match id {
         PPOCRV4 => (
@@ -75,13 +95,24 @@ pub fn create_ocr_model(backend: &str) -> Result<Box<dyn ImageToText<RgbImage> +
     };
     let mut dict_vec: Vec<String> = dict_str.lines().map(|l| l.trim().to_string()).collect();
     dict_vec.push(String::from(" "));
-    let inner = yas::ocr::PPOCRModel::new(model_bytes, dict_vec).with_context(|| {
+    let inner = if digits_only {
+        yas::ocr::PPOCRModel::new_digits(model_bytes, dict_vec)
+    } else {
+        yas::ocr::PPOCRModel::new(model_bytes, dict_vec)
+    }
+    .with_context(|| {
         format!(
             "ONNX {label}模型初始化失败，请确认onnxruntime.dll存在且版本正确\
              / ONNX {label} model init failed — ensure onnxruntime.dll exists and is the correct version"
         )
     })?;
-    Ok(Box::new(IdentifiedModel { id, inner }))
+    let model_id: &'static str = if model_suffix.is_empty() {
+        id
+    } else {
+        // Leak a small static string; the set of suffixes is fixed and tiny.
+        Box::leak(format!("{id}_{model_suffix}").into_boxed_str())
+    };
+    Ok(Box::new(IdentifiedModel { id: model_id, inner }))
 }
 
 #[cfg(test)]

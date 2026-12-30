@@ -2,6 +2,7 @@
 //! reversible status manager used by the shared GGScanner applications.
 
 pub mod annotator;
+pub mod batch;
 pub mod device;
 mod embedded_reference;
 pub mod error;
