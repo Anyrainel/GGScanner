@@ -2,6 +2,10 @@
 
 支持《原神》和《崩坏：星穹铁道》的账号数据导出与装备管理。
 
+### 原神背包扫描
+
+- 修复了 OCR 读取带千位逗号或空格的背包数量时漏掉前面数字的问题。此前可能导致扫描提前结束，或将非空背包识别为空。
+
 ### 原神账号识别
 
 - 单次抓包导出和持续同步可携带游戏昵称。未识别到昵称时，仍可通过 UID 同步。
@@ -20,6 +24,10 @@
 ## English
 
 Export your account data and manage your gear in Genshin Impact and Honkai: Star Rail.
+
+### Genshin Impact inventory scanning
+
+- Fixed an issue where OCR could drop leading digits from inventory counts grouped with commas or spaces. This could stop a scan early or make a nonempty inventory appear empty.
 
 ### Genshin Impact account identification
 

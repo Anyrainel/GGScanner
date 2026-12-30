@@ -444,7 +444,14 @@ fn artifact_tail_action(
 }
 
 fn parse_item_count_text(text: &str) -> Result<(i32, i32)> {
-    let re = Regex::new(r"(\d+)\s*/\s*(\d+)")?;
+    // Match the entire header: accepting only the suffix of a grouped count
+    // can silently cap a full scan early or turn a nonempty bag into zero.
+    // Only join a four-digit count on one line. Never concatenate multiple
+    // groups or separate OCR lines into an inflated traversal budget.
+    let number = r"(?:[0-9]+|[0-9](?:\p{Zs}*[,，]\p{Zs}*|\p{Zs}+)[0-9]{3})";
+    let re = Regex::new(&format!(
+        r"^[^\d/,，]*({number})\s*/\s*({number})[^\d/,，]*$"
+    ))?;
     let caps = re.captures(text).ok_or_else(|| {
         anyhow!(
             "无法识别背包物品数量 '{}' / Could not parse backpack item count '{}'",
@@ -452,7 +459,8 @@ fn parse_item_count_text(text: &str) -> Result<(i32, i32)> {
             text.trim()
         )
     })?;
-    let current: i32 = caps[1].parse().map_err(|e| {
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    let current: i32 = digits(&caps[1]).parse().map_err(|e| {
         anyhow!(
             "背包当前数量无效 '{}' / Invalid current backpack count '{}': {}",
             &caps[1],
@@ -462,7 +470,7 @@ fn parse_item_count_text(text: &str) -> Result<(i32, i32)> {
     })?;
     // The game draws "current/capacity", but capacity is not a scan input.
     // Inventories can temporarily exceed the cap; only `current` is used.
-    let capacity: i32 = caps[2].parse().unwrap_or(0);
+    let capacity: i32 = digits(&caps[2]).parse().unwrap_or(0);
     Ok((current, capacity))
 }
 
@@ -1854,6 +1862,42 @@ mod tests {
         assert_eq!(scroll_ticks_for_rows(1, 0), 10);
         assert_eq!(completed_page_turn_increment(GRID_ROWS), 1);
         assert_eq!(completed_page_turn_increment(GRID_ROWS * 2), 0);
+    }
+
+    #[test]
+    fn item_count_parser_keeps_the_full_scan_count_with_grouped_digits() {
+        for header in [
+            "1,119/2,700",
+            "圣遗物 1，119 / 2700",
+            "1 119/2 700",
+            "1\u{202f}119 / 2\u{a0}700",
+            "1, 119 / 2，700",
+        ] {
+            assert_eq!(
+                parse_item_count_text(header).unwrap(),
+                (1119, 2700),
+                "{header}"
+            );
+        }
+        assert_eq!(parse_item_count_text("1,000/2100").unwrap(), (1000, 2100));
+    }
+
+    #[test]
+    fn item_count_parser_rejects_partial_or_ambiguous_counts() {
+        for header in [
+            "1,19/2700",
+            "1 11/2700",
+            "1,,119/2700",
+            "1, /2700",
+            "1O234/2700",
+            "1,234,567/2700",
+            "12 345/2700",
+            "1\n234/2700",
+            "12/34/56",
+            "",
+        ] {
+            assert!(parse_item_count_text(header).is_err(), "{header}");
+        }
     }
 
     #[test]
