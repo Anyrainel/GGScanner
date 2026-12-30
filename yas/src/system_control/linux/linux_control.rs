@@ -72,6 +72,12 @@ impl InputBackend {
                         "; XTEST ineffective"
                     }
                 );
+                let touch_clicks = devices.has_touch() && touch_clicks_enabled();
+                log_debug!(
+                    "[input] uinput 触屏点击已启用: {}",
+                    "[input] uinput touchscreen clicks enabled: {}",
+                    touch_clicks
+                );
                 return Ok(Self::Uinput(devices));
             },
             Err(uinput_err) => {
@@ -157,6 +163,9 @@ const POINTER_WARN_PX: i32 = 8;
 const POINTER_SLAM_SETTLE_MS: u32 = 40;
 /// Settle time after an injected move before reading the position back.
 const POINTER_SETTLE_MS: u32 = 12;
+// shortcut: bounded polling without compositor acknowledgments; use a
+// compositor-specific input/capture path if XWayland readback stays frozen.
+const POINTER_READBACK_ATTEMPTS: u32 = 4;
 /// Attempts allowed for one move. The first one can be clamped at the screen
 /// edge while the speed multiplier is still unknown, so a couple of refinements
 /// are expected.
@@ -164,8 +173,6 @@ const POINTER_MAX_ATTEMPTS: u32 = 4;
 /// Smallest requested axis delta that is still a usable sample for measuring
 /// the compositor's pointer-speed multiplier.
 const POINTER_MIN_SAMPLE_PX: i32 = 24;
-/// Smallest requested delta whose absence of motion proves a stale readback.
-const POINTER_MIN_STALE_DELTA_PX: i32 = 4;
 /// Accepted range for a measured multiplier; anything else means the readback
 /// is stale rather than that the session moves the pointer 100x.
 const POINTER_SCALE_MIN: f32 = 0.2;
@@ -207,7 +214,7 @@ struct PointerState {
 ///
 /// uinput can only inject *relative* motion, so absolute positioning needs a
 /// known origin: the pointer is slammed into the top-left corner once and every
-/// later move is a relative hop from the last verified position. Three
+/// later move is a relative hop from a fresh pointer read. Three
 /// environment facts shape this:
 ///
 /// 1. The slam must be separated from the following delta by a frame, otherwise
@@ -220,9 +227,8 @@ struct PointerState {
 ///    origin; everything else is a small relative hop, verified each time.
 ///
 /// The X11 pointer position is the source of truth whenever it follows injected
-/// motion. A readback that does not move for a non-trivial delta is stale (the
-/// game can hold the pointer); the origin is then dropped so the next move
-/// re-slams, and the situation is reported once.
+/// motion. If it still reports the origin after waiting for a move, drop the
+/// origin so the next move re-slams, and report the situation once.
 fn move_pointer_absolute(
     devices: &mut UinputDevices,
     x: i32,
@@ -233,6 +239,11 @@ fn move_pointer_absolute(
     let mut stale_readback = false;
     let mut attempts_used = 0u32;
 
+    // A touchscreen tap or physical mouse move can shift the origin between calls.
+    if state.known.is_some() {
+        state.known = read_pointer();
+    }
+
     for _ in 0..POINTER_MAX_ATTEMPTS {
         attempts_used += 1;
         let factor = state
@@ -242,8 +253,6 @@ fn move_pointer_absolute(
         let requested_x = ((x - state.known.unwrap_or((0, 0)).0) as f32 / factor).round() as i32;
         let requested_y = ((y - state.known.unwrap_or((0, 0)).1) as f32 / factor).round() as i32;
         let origin = match state.known {
-            // Relative hop from the position verified by the previous move: no
-            // slam, so the game keeps its hover and the move costs one report.
             Some(known) => {
                 if requested_x != 0 || requested_y != 0 {
                     devices.pointer_move_rel(requested_x, requested_y)?;
@@ -258,9 +267,10 @@ fn move_pointer_absolute(
                 (0, 0)
             },
         };
-        utils::sleep(POINTER_SETTLE_MS);
-
-        let Some(pos) = read_pointer() else {
+        let moved = requested_x != 0 || requested_y != 0;
+        let Some(pos) = wait_for_pointer_readback(origin, moved, read_pointer) else {
+            state.known = None;
+            last_pos = None;
             break;
         };
         last_pos = Some(pos);
@@ -269,12 +279,17 @@ fn move_pointer_absolute(
             state.known = Some(pos);
             break;
         }
-        if pos == origin
-            && (requested_x.abs() >= POINTER_MIN_STALE_DELTA_PX
-                || requested_y.abs() >= POINTER_MIN_STALE_DELTA_PX)
-        {
-            // A non-trivial delta produced no reported motion: the readback is
-            // stale, so stop trusting it and re-slam on the next move.
+        log_debug!(
+            "[input] uinput 定位第 {} 次: 起点 {:?}, 目标 {:?}, 相对移动 {:?}, 回读 {:?}, 速度倍率 {:.2}",
+            "[input] uinput positioning attempt {}: origin {:?}, target {:?}, delta {:?}, readback {:?}, speed factor {:.2}",
+            attempts_used,
+            origin,
+            (x, y),
+            (requested_x, requested_y),
+            pos,
+            factor
+        );
+        if moved && pos == origin {
             state.known = None;
             stale_readback = true;
             break;
@@ -299,9 +314,47 @@ fn move_pointer_absolute(
     Ok(())
 }
 
+fn wait_for_pointer_readback(
+    origin: (i32, i32),
+    moved: bool,
+    mut read: impl FnMut() -> Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    let mut pos = None;
+    for _ in 0..POINTER_READBACK_ATTEMPTS {
+        utils::sleep(POINTER_SETTLE_MS);
+        pos = read();
+        if !moved || pos.is_some_and(|pos| pos != origin) {
+            break;
+        }
+    }
+    pos
+}
+
 /// Read the pointer position, or `None` when X11 is unavailable.
 fn read_pointer() -> Option<(i32, i32)> {
     utils::query_pointer().ok().map(|p| (p.root_x, p.root_y))
+}
+
+#[cfg(test)]
+#[test]
+fn pointer_readback_waits_for_late_motion_but_bounds_frozen_reads() {
+    let origin = (399, 681);
+    let target = (400, 666);
+    let mut samples = [Some(origin), None, Some(origin), Some(target)].into_iter();
+    assert_eq!(
+        wait_for_pointer_readback(origin, true, || samples.next().unwrap()),
+        Some(target)
+    );
+
+    let mut reads = 0;
+    assert_eq!(
+        wait_for_pointer_readback(origin, true, || {
+            reads += 1;
+            Some(origin)
+        }),
+        Some(origin)
+    );
+    assert_eq!(reads, POINTER_READBACK_ATTEMPTS);
 }
 
 /// Derive the compositor's pointer-speed multiplier from one measured move.
